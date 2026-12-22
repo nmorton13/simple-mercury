@@ -4,9 +4,9 @@ SimpleMercury is a self-hosted budgeting app for one person with a **Mercury Ban
 
 ![Desktop home screen: Safe-to-Spend, things that need attention, goals, and recent activity](docs/screenshots/desktop-home.png)
 
-| Home | Choose a goal | One goal |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/phone-home.png" width="250" alt="Phone home screen with Safe-to-Spend and goals"> | <img src="docs/screenshots/phone-choose-goal.png" width="250" alt="Choosing which goal a purchase comes out of"> | <img src="docs/screenshots/phone-goal.png" width="250" alt="A Groceries goal with auto-funding and recent transactions"> |
+| Home | Choose a goal | One goal | Due dates |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/phone-home.png" width="200" alt="Phone home screen with Safe-to-Spend and goals"> | <img src="docs/screenshots/phone-choose-goal.png" width="200" alt="Choosing which goal a purchase comes out of"> | <img src="docs/screenshots/phone-goal.png" width="200" alt="A Groceries goal with auto-funding and recent transactions"> | <img src="docs/screenshots/phone-calendar.png" width="200" alt="Calendar of everything due in a month, with a list of goals and dates"> |
 
 Screenshots use made-up data.
 
@@ -17,7 +17,7 @@ SimpleMercury is an independent project and isn't affiliated with Mercury.
 - **Goals:** Every pot of money is a goal. **Everyday** goals, like groceries, have no deadline and leftovers build up. **Saving toward** goals have a target date. **Protected in Savings** goals are backed by your Mercury Savings account.
 - **Move money:** Drag Safe-to-Spend onto a goal, or one goal onto another. On a phone, use **Move money** or **Add money**.
 - **Auto-fund:** Fill a goal by a target date or by a fixed amount, on a daily, weekly, every-two-weeks, twice-monthly, or monthly schedule. New goals offer this as soon as you create them.
-- **Due dates:** Mark a goal as due on a day of the month, like a water bill on the 5th. The goal shows its next due date, and one calendar shows everything due.
+- **Due dates:** Tick **Due every month** on a goal and pick the day, like a water bill on the 5th. The goal shows its next due date, and **Due date calendar** in the **⋯** menu shows everything due. Due dates are reminders only: they don't move money or track whether a bill was paid.
 - **Choose a goal:** Unsorted purchases show a **Choose goal** button. You can have a merchant always go to the same goal, or leave a purchase in Safe-to-Spend.
 - **Needs attention:** The home screen lists overspent goals, transfers to make in Mercury, skipped auto-funding, out-of-date balances, and recent purchases that need a goal.
 - **Stays current:** Syncs daily, on demand, and through Mercury webhooks if you set them up.
