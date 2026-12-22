@@ -464,3 +464,86 @@ describe("monthly due day", () => {
     expect(await dueDay(db, id)).toBeNull();
   });
 });
+
+describe("activity filters", () => {
+  async function history() {
+    const fx = await fixture();
+    fx.client.getAccounts = async () => [
+      account,
+      { ...account, id: "savings", kind: "savings", name: "Savings" },
+    ];
+    const txn = (id, amount, createdAt, extra = {}) => ({
+      ...purchase,
+      id,
+      amount,
+      createdAt,
+      counterpartyName: id,
+      ...extra,
+    });
+    fx.client.getTransactions = async () => [
+      txn("oct", -5, "2026-10-31T12:00:00.000Z"),
+      txn("nov-shop", -20, "2026-11-10T12:00:00.000Z", { counterpartyName: "Shop" }),
+      txn("nov-cafe", -7, "2026-11-11T12:00:00.000Z"),
+      txn("nov-pay", 100, "2026-11-12T12:00:00.000Z"),
+      txn("nov-pending-pay", 50, "2026-11-13T12:00:00.000Z", { status: "pending" }),
+      txn("nov-failed", -99, "2026-11-14T12:00:00.000Z", { status: "failed" }),
+      txn("nov-move", -30, "2026-11-15T12:00:00.000Z", { kind: "internalTransfer" }),
+      txn("late", -3, "2026-11-30T12:00:00.000Z", { postedAt: "2026-12-02T12:00:00.000Z" }),
+    ];
+    await fx.sync();
+    const get = async (query) => {
+      const res = await worker.fetch(new Request(`http://localhost/api/transactions?${query}`), {
+        DB: fx.db,
+        DEV_AUTH_BYPASS: "true",
+      });
+      return { status: res.status, ...(await res.json()) };
+    };
+    return { ...fx, get };
+  }
+  const NOV = "since=2026-11-01T00:00:00.000Z&until=2026-12-01T00:00:00.000Z";
+
+  it("filters by the date shown and totals only money that counts", async () => {
+    const { get } = await history();
+    const res = await get(`summary=1&${NOV}`);
+    expect(res.transactions.map((t) => t.id)).toEqual([
+      "nov-move",
+      "nov-failed",
+      "nov-pending-pay",
+      "nov-pay",
+      "nov-cafe",
+      "nov-shop",
+    ]);
+    expect(res.summary).toEqual({ count: 6, out_cents: 2700, in_cents: 10000 });
+  });
+
+  it("combines direction and goal, and totals past the first page", async () => {
+    const { get, id } = await history();
+    const out = await get(`summary=1&direction=out&limit=1&${NOV}`);
+    expect(out.transactions).toHaveLength(1);
+    expect(out.summary).toEqual({ count: 4, out_cents: 2700, in_cents: 0 });
+    const goal = await get(`summary=1&envelope_id=${id}&${NOV}`);
+    expect(goal.transactions.map((t) => t.id)).toEqual(["nov-shop"]);
+    const last = out.transactions[0];
+    const next = await get(
+      `summary=1&direction=out&limit=1&${NOV}&before=${last.created_at}&before_id=${last.id}`,
+    );
+    expect(next.transactions[0].id).toBe("nov-failed");
+    expect(next.summary.count).toBe(4);
+  });
+
+  it("finds only purchases that still need a goal", async () => {
+    const { get, db } = await history();
+    await budget.assignTransactionEnvelope(db, "nov-cafe", { envelope_id: null });
+    const ids = (await get("needs_goal=1")).transactions.map((t) => t.id);
+    expect(ids).toContain("oct");
+    for (const id of ["nov-shop", "nov-cafe", "nov-pay", "nov-failed"]) expect(ids).not.toContain(id);
+  });
+
+  it("returns an empty total and rejects bad filters", async () => {
+    const { get } = await history();
+    expect((await get("summary=1&search=nothing")).summary).toEqual({ count: 0, out_cents: 0, in_cents: 0 });
+    for (const q of ["since=yesterday", "until=2026-11-01", "direction=sideways"]) {
+      expect((await get(q)).status).toBe(400);
+    }
+  });
+});

@@ -108,8 +108,25 @@
           aria-label="Search transactions"
         />
         <select id="activity-goal-filter" class="select" aria-label="Filter by goal"></select>
+        <select id="activity-date-filter" class="select" aria-label="Filter by date">
+          <option value="all">Any date</option>
+          <option value="this-month">This month</option>
+          <option value="last-month">Last month</option>
+          <option value="last-30">Last 30 days</option>
+          <option value="this-year">This year</option>
+        </select>
+        <select id="activity-direction-filter" class="select" aria-label="Filter by money in or out">
+          <option value="all">In and out</option>
+          <option value="out">Money out</option>
+          <option value="in">Money in</option>
+        </select>
+      </div>
+      <div id="activity-summary" class="activity-summary" hidden>
+        <strong id="activity-total" aria-live="polite"></strong>
+        <button type="button" id="activity-clear" class="link-btn">Clear filters</button>
       </div>
       <div id="full-activity" class="activity-list"></div>
+      <button type="button" id="activity-more" class="btn btn-ghost activity-more" hidden>Load more</button>
     </section>
 
     <section id="view-rules" class="view view-narrow" hidden>

@@ -1,6 +1,8 @@
 # SimpleMercury
 
-SimpleMercury is a self-hosted budgeting app for one person ( or two with a joint account ) with a personal **Mercury Bank** account, inspired by Simple Bank. Simple Bank was my favorite banking app and I was really sad with it closed down. Nothing I have found since measured up. Then I found Mercury and it has an API ( and a MCP server also! ), so I build a frontend to mimic Simple and be happy about my banking app again. It shows what's safe to spend after setting money aside for your goals, and sorts purchases into those goals. It reads your Mercury data but never moves real money: goals and transfers between them exist only in the app. It runs on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access**.
+SimpleMercury is a self-hosted budgeting app for one person (or two with a joint account) with a personal **Mercury Bank** account, inspired by Simple Bank. It shows what's safe to spend after setting money aside for your goals, and sorts purchases into those goals. It reads your Mercury data but never moves real money: goals and transfers between them exist only in the app. It runs on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access**.
+
+Simple Bank was my favorite banking app and I was really sad when it closed down. Nothing I have found since measured up. Then I found Mercury and it has an API (and an MCP server also!), so I built a frontend to mimic Simple and be happy about my banking app again.
 
 ![Desktop home screen: Safe-to-Spend, things that need attention, goals, and recent activity](docs/screenshots/desktop-home.png)
 
@@ -19,6 +21,7 @@ SimpleMercury is an independent project and isn't affiliated with Mercury.
 - **Auto-fund:** Fill a goal by a target date or by a fixed amount, on a daily, weekly, every-two-weeks, twice-monthly, or monthly schedule. New goals offer this as soon as you create them.
 - **Due dates:** Tick **Due every month** on a goal and pick the day, like a water bill on the 5th. The goal shows its next due date, and **Due date calendar** in the **⋯** menu shows everything due. Due dates are reminders only: they don't move money or track whether a bill was paid.
 - **Choose a goal:** Unsorted purchases show a **Choose goal** button. You can have a merchant always go to the same goal, or leave a purchase in Safe-to-Spend.
+- **Activity:** Search your full history, filter it by goal, date, or money in and out, and see the total for whatever you picked.
 - **Needs attention:** The home screen lists overspent goals, transfers to make in Mercury, skipped auto-funding, out-of-date balances, and recent purchases that need a goal.
 - **Stays current:** Syncs daily, on demand, and through Mercury webhooks if you set them up.
 - **Works on your phone:** Add it to your home screen to use it like an app.
@@ -28,7 +31,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the balances are calculated, how 
 ## Prerequisites
 - **Node.js 22.13+ (22.x) or 24 LTS** and `npm`
 - A **Mercury Bank** account with a **Read-Only** API token (Mercury Dashboard → **Settings → API** → create a Read-Only token; tokens begin with `secret-token:`)
-- A **Cloudflare** account with a custom domain zone if you want to deploy behind Cloudflare Access (Cloudflare's free tier covers Workers, D1, Cron Triggers, and single-owner Access)
+- A **Cloudflare** account with a custom domain zone if you want to deploy behind Cloudflare Access (Cloudflare's free tier covers Workers, D1, Cron Triggers, and Access for one or two people)
 
 ## Local Quickstart
 
@@ -104,7 +107,7 @@ Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu t
    - **Main app (`budget.example.com`):** Allow policy restricted to your email(s) (one-time code sign-in). Note the generated **Application Audience (AUD) Tag**.
    - **Bypass app (`budget.example.com/health` and `budget.example.com/webhooks/mercury`):** Bypass policy for `Everyone` so health checks and HMAC-signed Mercury webhooks reach the Worker.
 
-5. Deploy the Worker and set production secrets (do **not** set `DEV_AUTH_BYPASS` in production; authentication fails closed whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is configured; `OWNER_EMAIL` or `ALLOWED_EMAILS` accepts a single email or a comma-separated list):
+5. Deploy the Worker and set production secrets (do **not** set `DEV_AUTH_BYPASS` in production; authentication fails closed whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is configured; `OWNER_EMAIL` or `ALLOWED_EMAILS` accepts a single email or a comma-separated list, so two people can share one budget):
 
    ```bash
    npm run deploy

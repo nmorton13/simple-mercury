@@ -842,9 +842,32 @@ button.cal-day {
 
 .filter-bar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 220px);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 14px;
+}
+
+.filter-bar .input {
+  grid-column: 1 / -1;
+}
+
+.activity-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-summary .link-btn {
+  min-height: 44px;
+}
+
+.activity-more {
+  display: block;
+  margin: 12px auto 0;
 }
 
 .rules-intro {
@@ -1338,7 +1361,11 @@ button.cal-day {
   }
 
   .filter-bar {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #activity-goal-filter {
+    grid-column: 1 / -1;
   }
 
   .activity-row {

@@ -1,4 +1,5 @@
 import { formatMoney, formatSignedMoney, dollarsToCents, formatShortDate, formatSyncTime, escapeHtml } from "./format.js";
+import { activityQuery, isFiltered } from "./activity.js";
 import { api } from "./api.js";
 import { daysInMonth, dueDayIn, dueInMonth, leadingBlanks, localToday, nextDueDate, shiftMonth, toIso } from "./calendar.js";
 import { attentionItems, canAssign, goalTarget, groupGoals, isSavingGoal, needsGoal, newScheduleDefaults } from "./goals.js";
@@ -10,6 +11,7 @@ const PAGE_TITLES = { home: "Safe-to-Spend", goals: "Goals", goal: "", activity:
 
 const state = {
   dashboard: null,
+  activity: [], // rows loaded on the Activity page
   rules: [],
   dragSourceId: null,
   pickerTxnId: null,
@@ -73,6 +75,7 @@ function showRoute() {
   });
   $("#menu").open = false;
   if (view === "goal" && state.dashboard) renderGoalPage();
+  if (view === "activity" && state.dashboard) loadActivity();
 }
 
 function getAllGoals() {
@@ -94,7 +97,7 @@ function render() {
   renderGoalPage();
   renderActivityFilter(d);
   renderActivityList($("#home-activity"), (d.activity || []).slice(0, 8));
-  renderFilteredActivity();
+  if (currentRoute().view === "activity") loadActivity({ keep: state.activity.length });
   renderRules();
 }
 
@@ -180,9 +183,7 @@ $("#attention").addEventListener("click", (ev) => {
     updateTransferPreview();
   }
   if (btn.dataset.attention === "unsorted") {
-    $("#activity-search").value = "";
-    $("#activity-goal-filter").value = "needs-goal";
-    renderFilteredActivity();
+    setActivityFilters({ goal: "needs-goal" });
     window.location.hash = "activity";
   }
 });
@@ -393,28 +394,62 @@ function renderActivityFilter(d) {
   if (!select.value) select.value = "all";
 }
 
-function renderFilteredActivity() {
-  const d = state.dashboard;
-  if (!d) return;
-  const query = $("#activity-search").value.trim().toLowerCase();
-  const filter = $("#activity-goal-filter").value || "all";
-  const filtered = (d.activity || []).filter((t) => {
-    if (filter === "needs-goal" && !needsGoal(t)) return false;
-    if (filter === "unassigned" && (t.envelope_id || t.account_role !== "primary_checking")) return false;
-    if (!["all", "needs-goal", "unassigned"].includes(filter) && t.envelope_id !== filter) return false;
-    if (!query) return true;
-    return [t.merchant_name, t.counterparty_name, t.bank_description, t.note]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase()
-      .includes(query);
-  });
-  const empty = !(d.activity || []).length
-    ? undefined
-    : filter === "needs-goal" && !query
-      ? "Every purchase here has been sorted."
-      : "No transactions match.";
-  renderActivityList($("#full-activity"), filtered, empty);
+/* The Activity page asks the server, so filters and totals cover the full history. */
+const ACTIVITY_PAGE = 50;
+const ACTIVITY_FILTERS = {
+  search: "#activity-search",
+  goal: "#activity-goal-filter",
+  date: "#activity-date-filter",
+  direction: "#activity-direction-filter",
+};
+
+function activityFilters() {
+  return Object.fromEntries(Object.entries(ACTIVITY_FILTERS).map(([key, sel]) => [key, $(sel).value]));
+}
+
+function setActivityFilters(changes = {}) {
+  const values = { search: "", goal: "all", date: "all", direction: "all", ...changes };
+  for (const [key, sel] of Object.entries(ACTIVITY_FILTERS)) $(sel).value = values[key];
+}
+
+/** more: add the next page. Otherwise reload, keeping `keep` rows so sorting one doesn't jump the list. */
+async function loadActivity({ more = false, keep = 0 } = {}) {
+  const request = (loadActivity._latest = (loadActivity._latest || 0) + 1);
+  const filters = activityFilters();
+  const params = activityQuery(filters);
+  const limit = more ? ACTIVITY_PAGE : Math.min(Math.max(keep, ACTIVITY_PAGE), 500);
+  params.set("limit", limit);
+  const last = more && state.activity.at(-1);
+  if (last) {
+    params.set("before", last.created_at);
+    params.set("before_id", last.id);
+  }
+  try {
+    const { transactions, summary } = await api(`/api/transactions?${params}`);
+    if (request !== loadActivity._latest) return; // a newer filter was picked meanwhile
+    state.activity = more ? [...state.activity, ...transactions] : transactions;
+    renderActivityPage(filters, summary, transactions.length === limit);
+  } catch (err) {
+    if (request === loadActivity._latest) showBanner(err.message, "error");
+  }
+}
+
+function renderActivityPage(filters, summary, mayHaveMore) {
+  const filtered = isFiltered(filters);
+  const onlyUnsorted = filters.goal === "needs-goal" && !isFiltered({ ...filters, goal: "all" });
+  const empty = !filtered ? undefined : onlyUnsorted ? "Every purchase has been sorted." : "No transactions match.";
+  renderActivityList($("#full-activity"), state.activity, empty);
+
+  $("#activity-summary").hidden = !filtered;
+  const totals = [`${summary.count} transaction${summary.count === 1 ? "" : "s"}`];
+  if (summary.out_cents) totals.push(`${formatMoney(summary.out_cents)} out`);
+  if (summary.in_cents) totals.push(`${formatMoney(summary.in_cents)} in`);
+  $("#activity-total").textContent = totals.join(" · ");
+  $("#activity-more").hidden = !mayHaveMore || state.activity.length >= summary.count;
+}
+
+function findTransaction(id) {
+  return [...state.activity, ...(state.dashboard?.activity || [])].find((t) => t.id === id);
 }
 
 function goalChip(txn) {
@@ -452,7 +487,7 @@ function renderActivityList(container, txns, emptyText = "No transactions yet. S
 
 /* Goal picker */
 function openGoalPicker(txnId) {
-  const txn = (state.dashboard?.activity || []).find((t) => t.id === txnId);
+  const txn = findTransaction(txnId);
   if (!txn) return;
   state.pickerTxnId = txnId;
   const merchant = getMerchantDisplay(txn);
@@ -477,7 +512,7 @@ $("#picker-options").addEventListener("click", async (ev) => {
   const choice = ev.target.closest("[data-goal-choice]");
   if (!choice) return;
   const goalId = choice.dataset.goalChoice || null;
-  const txn = (state.dashboard?.activity || []).find((t) => t.id === state.pickerTxnId);
+  const txn = findTransaction(state.pickerTxnId);
   if (!txn) return;
   const remember = Boolean(goalId) && $("#picker-remember").checked;
   const buttons = $("#picker-options").querySelectorAll("button");
@@ -1083,8 +1118,18 @@ $("#rule-form").addEventListener("submit", async (ev) => {
   }
 });
 
-$("#activity-search").addEventListener("input", renderFilteredActivity);
-$("#activity-goal-filter").addEventListener("change", renderFilteredActivity);
+$("#activity-search").addEventListener("input", () => {
+  window.clearTimeout(loadActivity._typing);
+  loadActivity._typing = window.setTimeout(loadActivity, 250);
+});
+for (const key of ["goal", "date", "direction"]) {
+  $(ACTIVITY_FILTERS[key]).addEventListener("change", () => loadActivity());
+}
+$("#activity-clear").addEventListener("click", () => {
+  setActivityFilters();
+  loadActivity();
+});
+$("#activity-more").addEventListener("click", () => loadActivity({ more: true }));
 
 showRoute();
 refreshAll().catch((err) => showBanner(err.message, "error"));

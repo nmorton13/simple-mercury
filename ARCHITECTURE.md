@@ -1,6 +1,6 @@
 # SimpleMercury Architecture
 
-SimpleMercury is a single-owner, Simple Bank–inspired envelope budgeting app running on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access**, backed by read-only **Mercury Bank** API data.
+SimpleMercury is a single-budget (one person, or two sharing it), Simple Bank–inspired envelope budgeting app running on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access**, backed by read-only **Mercury Bank** API data.
 
 ## Non-Negotiable Invariants
 1. **Read-Only Bank Boundary:** The Worker only calls Mercury read endpoints (`GET /accounts`, `GET /transactions`, `GET /transaction/{id}`, `GET /events`) and receives signed webhooks. It never initiates real transfers or writes to Mercury.
@@ -35,7 +35,7 @@ flowchart LR
 
 ### Read Paths
 - `GET /api/dashboard` — Reads Checking/Savings accounts, computes envelope balances and Safe-to-Spend from D1 ledger + eligible transactions, returns sync metadata.
-- `GET /api/transactions` — Reads filtered/paginated `mercury_transactions` joined with envelope labels.
+- `GET /api/transactions` — Reads filtered/paginated `mercury_transactions` joined with envelope labels. Filters: `search`, `envelope_id`, `account_role`, `needs_goal=1`, `direction=in|out`, and `since`/`until` on the posted date (created date until posted). `summary=1` adds a count and totals for every match, leaving out failed transactions, pending deposits, and internal transfers.
 - `GET /api/schedules`, `GET /api/rules` — Reads active drip schedules and merchant matching rules.
 
 ### Write Paths

@@ -13,6 +13,7 @@ import {
   listMerchantRules,
   listSchedules,
   listTransactions,
+  summarizeTransactions,
   runDueDripsInDb,
   updateEnvelope,
   upsertDripSchedule,
@@ -161,15 +162,32 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       const beforeId = url.searchParams.get("before_id");
       if (!!before !== !!beforeId || (limitParam !== null && !/^[1-9]\d{0,2}$/.test(limitParam)))
         throw new InputError("Invalid page parameters.");
-      const transactions = await listTransactions(env.DB, {
-        before,
-        beforeId,
+      const since = url.searchParams.get("since");
+      const until = url.searchParams.get("until");
+      const direction = url.searchParams.get("direction");
+      const validTime = (v: string | null) =>
+        v === null || (/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v) && !Number.isNaN(Date.parse(v)));
+      if (!validTime(since) || !validTime(until) || ![null, "in", "out"].includes(direction))
+        throw new InputError("Invalid filter.");
+      const filters = {
         envelopeId: url.searchParams.get("envelope_id"),
         accountRole: url.searchParams.get("account_role"),
         search: url.searchParams.get("search"),
-        limit: limitParam ? Number.parseInt(limitParam, 10) : undefined,
-      });
-      return jsonResponse({ transactions });
+        since,
+        until,
+        direction,
+        needsGoal: url.searchParams.get("needs_goal") === "1",
+      };
+      const [transactions, summary] = await Promise.all([
+        listTransactions(env.DB, {
+          ...filters,
+          before,
+          beforeId,
+          limit: limitParam ? Number.parseInt(limitParam, 10) : undefined,
+        }),
+        url.searchParams.get("summary") === "1" ? summarizeTransactions(env.DB, filters) : undefined,
+      ]);
+      return jsonResponse({ transactions, summary });
     }
 
     const txnEnvMatch = path.match(/^\/api\/transactions\/([^/]+)\/envelope$/);

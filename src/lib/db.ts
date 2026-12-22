@@ -478,25 +478,20 @@ export async function executeVirtualTransfer(
   return { transfer_group_id: groupId };
 }
 
-export async function listTransactions(
-  db: D1Database,
-  options: {
-    envelopeId?: string | null;
-    accountRole?: string | null;
-    search?: string | null;
-    limit?: number;
-    before?: string | null;
-    beforeId?: string | null;
-  } = {},
-) {
-  const limit = Math.min(Math.max(options.limit ?? 100, 1), 500);
+export interface TransactionFilters {
+  envelopeId?: string | null;
+  accountRole?: string | null;
+  search?: string | null;
+  since?: string | null;
+  until?: string | null;
+  direction?: string | null;
+  needsGoal?: boolean;
+}
+
+function transactionWhere(options: TransactionFilters) {
   const where: string[] = [];
   const binds: unknown[] = [];
 
-  if (options.before && options.beforeId) {
-    where.push("(t.created_at,t.id) < (?,?)");
-    binds.push(options.before, options.beforeId);
-  }
   if (options.envelopeId === "unassigned") {
     where.push("t.envelope_id IS NULL");
   } else if (options.envelopeId) {
@@ -509,12 +504,73 @@ export async function listTransactions(
     binds.push(options.accountRole);
   }
 
+  // The date people see is the posted date, or the created date until it posts.
+  if (options.since) {
+    where.push("COALESCE(t.posted_at, t.created_at) >= ?");
+    binds.push(options.since);
+  }
+  if (options.until) {
+    where.push("COALESCE(t.posted_at, t.created_at) < ?");
+    binds.push(options.until);
+  }
+
+  if (options.direction === "in") where.push("t.amount_cents > 0");
+  if (options.direction === "out") where.push("t.amount_cents < 0");
+
+  // Same rule as needsGoal() in public/goals.js.
+  if (options.needsGoal) {
+    where.push(
+      "a.role = 'primary_checking' AND t.amount_cents < 0 AND t.status IN ('sent','pending') AND t.envelope_id IS NULL AND t.assignment_source IS NULL",
+    );
+  }
+
   if (options.search?.trim()) {
     const pattern = `%${options.search.trim().toLowerCase()}%`;
     where.push(
       "(LOWER(COALESCE(t.merchant_name, '')) LIKE ? OR LOWER(COALESCE(t.counterparty_name, '')) LIKE ? OR LOWER(COALESCE(t.bank_description, '')) LIKE ? OR LOWER(COALESCE(t.note, '')) LIKE ?)",
     );
     binds.push(pattern, pattern, pattern, pattern);
+  }
+
+  return { where, binds };
+}
+
+/**
+ * Totals for every matching transaction, not just one page. Money counts as it does toward
+ * balances (sent, or a pending debit), and moves between your own accounts are left out.
+ */
+export async function summarizeTransactions(db: D1Database, options: TransactionFilters = {}) {
+  const { where, binds } = transactionWhere(options);
+  const counts =
+    "(t.status = 'sent' OR (t.status = 'pending' AND t.amount_cents < 0)) AND COALESCE(t.kind, '') <> 'internalTransfer'";
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS count,
+              COALESCE(SUM(CASE WHEN ${counts} AND t.amount_cents < 0 THEN -t.amount_cents END), 0) AS out_cents,
+              COALESCE(SUM(CASE WHEN ${counts} AND t.amount_cents > 0 THEN t.amount_cents END), 0) AS in_cents
+       FROM mercury_transactions t
+       JOIN mercury_accounts a ON a.id = t.account_id
+       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}`,
+    )
+    .bind(...binds)
+    .first<{ count: number; out_cents: number; in_cents: number }>();
+  return row ?? { count: 0, out_cents: 0, in_cents: 0 };
+}
+
+export async function listTransactions(
+  db: D1Database,
+  options: TransactionFilters & {
+    limit?: number;
+    before?: string | null;
+    beforeId?: string | null;
+  } = {},
+) {
+  const limit = Math.min(Math.max(options.limit ?? 100, 1), 500);
+  const { where, binds } = transactionWhere(options);
+
+  if (options.before && options.beforeId) {
+    where.push("(t.created_at,t.id) < (?,?)");
+    binds.push(options.before, options.beforeId);
   }
 
   const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
