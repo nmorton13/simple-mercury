@@ -1,7 +1,7 @@
 {
   "name": "SimpleMercury",
   "short_name": "SimpleMercury",
-  "description": "Simple Bank-style envelope budgeting for Mercury Bank",
+  "description": "Simple Bank-style goal budgeting for Mercury Bank",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f5f7f6",

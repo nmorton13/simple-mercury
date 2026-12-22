@@ -37,8 +37,4 @@
   "vars": {
     "MERCURY_API_BASE": "https://api.mercury.com/api/v1"
   }
-  // Optional custom domain (uncomment and set your Cloudflare zone domain):
-  // "routes": [
-  //   { "pattern": "budget.example.com", "custom_domain": true }
-  // ]
 }

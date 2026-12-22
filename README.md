@@ -1,14 +1,25 @@
 # SimpleMercury
 
-SimpleMercury is a single-owner, Simple Bank–inspired envelope budgeting web app running on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access** and backed by read-only **Mercury Bank** data. Virtual envelopes, drag-and-drop allocations, and automated daily or per-paycheck goal drips live in D1; the app never initiates real bank transfers on Mercury.
+SimpleMercury is a self-hosted budgeting app for one person with a **Mercury Bank** account, inspired by Simple Bank. It shows what's safe to spend after setting money aside for your goals, and sorts purchases into those goals. It reads your Mercury data but never moves real money: goals and transfers between them exist only in the app. It runs on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access**.
+
+![Desktop home screen: Safe-to-Spend, things that need attention, goals, and recent activity](docs/screenshots/desktop-home.png)
+
+| Home | Choose a goal | One goal |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/phone-home.png" width="250" alt="Phone home screen with Safe-to-Spend and goals"> | <img src="docs/screenshots/phone-choose-goal.png" width="250" alt="Choosing which goal a purchase comes out of"> | <img src="docs/screenshots/phone-goal.png" width="250" alt="A Groceries goal with auto-funding and recent transactions"> |
+
+Screenshots use made-up data.
+
+SimpleMercury is an independent project and isn't affiliated with Mercury.
 
 ## Features
-- **Safe-to-Spend:** Calculated from Mercury Checking available balance minus positive envelope reserves and any pending sweep to Protected Goals. Pending card swipes count immediately; pending incoming deposits appear separately until settled.
+- **Safe-to-Spend:** Calculated from Mercury Checking available balance minus money set aside in goals and any transfer still owed to Savings. Pending card swipes count immediately; pending incoming deposits appear separately until settled.
 - **Protected Goals & Sweep Tracker:** Create and fund virtual Protected Goals (dragging from Safe-to-Spend or using auto-drips) while keeping Mercury Savings isolated from everyday spending. SimpleMercury automatically calculates the exact amount to sweep from Checking to Savings in Mercury and clears the reminder with zero balance drift once that transfer settles.
-- **Drag-and-Drop Envelopes:** Drag from Safe-to-Spend onto any envelope (or between envelopes) on desktop, or tap **Fund** / **Move money** on mobile, to record an atomic integer-cent virtual transfer.
+- **Goals:** Every pot of money is a goal, shown in three groups: **Everyday** (no deadline, such as groceries; leftovers build up), **Saving toward** (has a target date), and **Protected in Savings**. Drag Safe-to-Spend onto a goal (or one goal onto another) on desktop, or use **Move money** / **Add money** anywhere, to record an atomic integer-cent virtual transfer.
 - **Mobile App Experience (PWA):** Includes a mobile bottom navigation bar, bottom-sheet modals, safe-area support, and a web manifest so you can add it to your iPhone or Android Home Screen as a standalone app.
-- **Automated Goal Drips:** Fund envelopes by target amount and date (e.g., `$500` in 6 months) or a fixed amount on a daily, weekly, biweekly, semi-monthly (1st and 15th), or monthly cadence via Cloudflare Worker Cron (`0 12 * * *` UTC) or on demand.
-- **Activity Feed & Merchant Rules:** Assign Checking transactions to envelopes and click **Remember** so future purchases from that merchant match automatically. Manual assignments are never overwritten by sync.
+- **Automated Goal Drips:** Fund goals by target amount and date (e.g., `$500` in 6 months) or a fixed amount on a daily, weekly, biweekly, semi-monthly (1st and 15th), or monthly cadence via Cloudflare Worker Cron (`0 12 * * *` UTC) or on demand.
+- **Choose a Goal:** Purchases nobody has sorted show **Choose goal** in the activity list. Pick a goal, or leave the purchase in Safe-to-Spend so it stops asking. Tick **Always use the goal I pick** to create a merchant rule for future purchases and past unsorted ones. Manual choices are never overwritten by sync.
+- **Needs Attention:** The home screen lists overspent goals, transfers to make in Mercury, skipped auto-funding, out-of-date balances, and unsorted purchases from the last 14 days.
 - **Unified Event Pipeline:** Pull-based `GET /events` sync and push-based `POST /webhooks/mercury` (HMAC-SHA256 verified) feed the same idempotent event handler.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for invariants, data-flow diagrams, and the full trust-boundary surface map.
@@ -61,13 +72,13 @@ Start the local Worker (defaults to `http://localhost:8787`):
 npm run dev
 ```
 
-Open `http://localhost:8787` and click **Sync Mercury** to pull your Checking and Savings accounts and recent transactions.
+Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu to pull your Checking and Savings accounts and recent transactions.
 
 ## Upgrading an existing installation
 
 1. Take a D1 backup or record a Time Travel recovery point. Confirm `OWNER_EMAIL` or `ALLOWED_EMAILS` is populated and the Access issuer matches `https://<ACCESS_TEAM_DOMAIN>`. Plan a maintenance window: old Workers do not participate in the new revision guard.
 2. Apply `migrations/0002_integrity.sql` via the migration command for the intended environment, then update the Worker. Do not run the old Worker against the migrated database. Duplicate primary account roles must be resolved before migration; if an envelope has duplicate schedules only the most recently edited is retained as current. Existing cross-pool automatic assignments are cleared. Check those envelopes after upgrade.
-3. Click **Sync Mercury** until the catch-up warning clears. Each pull processes one page of up to 25 events and up to 10 previously recorded pull resources requiring repair. After the last repair batch, one more clean pull is required to confirm balances. A missing referenced transaction stops the batch for review; do not manually advance the cursor. Compare balances and historical assignments with Mercury before relying on the result. Pre-upgrade manual clears were not distinguishable from never-assigned transactions; reapply intentional exceptions if needed.
+3. Choose **Sync Mercury** from the **⋯** menu until the catch-up warning clears. Each pull processes one page of up to 25 events and up to 10 previously recorded pull resources requiring repair. After the last repair batch, one more clean pull is required to confirm balances. A missing referenced transaction stops the batch for review; do not manually advance the cursor. Compare balances and historical assignments with Mercury before relying on the result. Pre-upgrade manual clears were not distinguishable from never-assigned transactions; reapply intentional exceptions if needed.
 4. Test a signed delivery and a pull against a staging account before enabling production automation. The automated tests use synthetic Mercury responses, not a live contract. If a rollback is required, restore matching database and application versions together, accounting for any intervening budget edits.
 
 **Sync needed** means the dashboard is withholding Safe-to-Spend. Drips are blocked on sync errors, incomplete catch-up, an unconfirmed Checking movement, or a full sync older than 25 hours. Cron also requires a successful full sync in the same invocation. Webhooks do not renew the full-sync timestamp. A matching update can reconcile the difference; otherwise a stable full sync after five minutes can confirm an unmatched movement (for example, a bank hold). Always check Mercury itself when the two disagree.
@@ -120,7 +131,7 @@ Open `http://localhost:8787` and click **Sync Mercury** to pull your Checking an
    npx wrangler secret put MERCURY_WEBHOOK_SECRET -c wrangler.prod.jsonc
    ```
 
-7. Open `https://<your-custom-domain>`, sign in with your Cloudflare Access email code, click **Sync Mercury**, and optionally tap **Add to Home Screen** on your phone.
+7. Open `https://<your-custom-domain>`, sign in with your Cloudflare Access email code, choose **Sync Mercury** from the **⋯** menu, and optionally tap **Add to Home Screen** on your phone.
 
 ## License
 

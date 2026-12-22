@@ -50,7 +50,7 @@ describe("Safe-to-Spend and envelope ledger math", () => {
 
   it("shows negative balance on overspent envelope while absorbing shortfall into Safe-to-Spend without double-counting", () => {
     // Rent = $500, Groceries = $100, Checking = $1,000 -> StS = $400
-    // Spend $120 at Dillons -> Checking = $880, Groceries = -$20
+    // Spend $120 at Corner Market -> Checking = $880, Groceries = -$20
     const rent = computeEnvelopeBalance({
       id: "rent",
       ledgerDeltaCents: 50000,
@@ -235,7 +235,7 @@ describe("Merchant auto-matching rules", () => {
       id: "r1",
       envelope_id: "groceries",
       match_type: "description_contains",
-      match_value: "dillons",
+      match_value: "corner market",
       priority: 100,
       active: 1,
       created_at: "2026-12-21T00:00:00Z",
@@ -245,7 +245,7 @@ describe("Merchant auto-matching rules", () => {
       id: "r2",
       envelope_id: "fuel",
       match_type: "counterparty_name",
-      match_value: "dillons fuel center",
+      match_value: "corner market fuel center",
       priority: 100,
       active: 1,
       created_at: "2026-12-21T00:00:00Z",
@@ -257,9 +257,9 @@ describe("Merchant auto-matching rules", () => {
     const fuelMatch = matchTransactionToRule(
       {
         counterparty_id: null,
-        counterparty_name: "Dillons Fuel Center",
+        counterparty_name: "Corner Market Fuel Center",
         merchant_name: null,
-        bank_description: "DILLONS FUEL CENTER #42",
+        bank_description: "CORNER MARKET FUEL CENTER #42",
       },
       rules,
     );
@@ -268,9 +268,9 @@ describe("Merchant auto-matching rules", () => {
     const groceryMatch = matchTransactionToRule(
       {
         counterparty_id: null,
-        counterparty_name: "Dillons #19 Lawrence KS",
+        counterparty_name: "Corner Market #19 Springfield",
         merchant_name: null,
-        bank_description: "POS DEBIT DILLONS #19",
+        bank_description: "POS DEBIT CORNER MARKET #19",
       },
       rules,
     );
@@ -281,14 +281,14 @@ describe("Merchant auto-matching rules", () => {
     expect(
       inferRuleForTransaction({
         counterparty_id: "cp_123",
-        counterparty_name: "Dillons",
+        counterparty_name: "Corner Market",
         merchant_name: null,
         bank_description: null,
       }),
     ).toEqual({
       match_type: "counterparty_id",
       match_value: "cp_123",
-      display_label: "Dillons",
+      display_label: "Corner Market",
     });
   });
 });

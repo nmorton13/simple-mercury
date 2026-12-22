@@ -1,14 +1,18 @@
-import {formatMoney,formatSignedMoney,dollarsToCents,formatShortDate,formatSyncTime,escapeHtml} from "./format.js";
-import {api} from "./api.js";
+import { formatMoney, formatSignedMoney, dollarsToCents, formatShortDate, formatSyncTime, escapeHtml } from "./format.js";
+import { api } from "./api.js";
+import { attentionItems, canAssign, goalTarget, groupGoals, isSavingGoal, needsGoal } from "./goals.js";
+
 const SAFE_TO_SPEND_ID = "safe_to_spend";
 const PROTECTED_GOALS_DEFAULT_ID = "protected_goals_default";
+const VIEWS = ["home", "goals", "goal", "activity", "rules"];
+const PAGE_TITLES = { home: "Safe-to-Spend", goals: "Goals", goal: "", activity: "Activity", rules: "Merchant rules" };
 
 const state = {
   dashboard: null,
   rules: [],
-  activeTab: "overview",
   dragSourceId: null,
-  pendingRulePrompts: new Map(), // txnId -> { envelopeId, envelopeName, merchantLabel }
+  pickerTxnId: null,
+  lastListView: "home", // where the goal page's back link returns to
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -27,459 +31,493 @@ function showBanner(message, type = "info") {
 }
 
 async function refreshAll() {
-  const [dashboard, rulesRes] = await Promise.all([
-    api("/api/dashboard"),
-    api("/api/rules"),
-  ]);
+  const [dashboard, rulesRes] = await Promise.all([api("/api/dashboard"), api("/api/rules")]);
   state.dashboard = dashboard;
   state.rules = rulesRes.rules || [];
   render();
 }
 
-function setActiveTab(tab) {
-  state.activeTab = tab;
-  document.body.dataset.tab = tab;
-  document.querySelectorAll(".nav-tab, .bottom-nav-item").forEach((btn) => {
-    btn.classList.toggle("is-active", btn.dataset.tab === tab);
-  });
-  ["overview", "expenses", "goals", "activity", "rules"].forEach((id) => {
-    const sec = $(`#view-${id}`);
-    if (sec) sec.hidden = id !== tab;
-  });
-  window.scrollTo({ top: 0, behavior: "instant" });
+/** Run a write, then reload. Returns false (after showing why) if it failed. */
+async function save(work) {
+  try {
+    const message = await work();
+    await refreshAll();
+    if (message) showBanner(message, "success");
+    return true;
+  } catch (err) {
+    showBanner(err.message, "error");
+    return false;
+  }
 }
 
-function getAllBuckets() {
-  return [
-    ...(state.dashboard?.envelopes || []),
-    ...(state.dashboard?.protected_goals || []),
-  ];
+/* Navigation: the URL hash is the view, so the browser's back button works. */
+function currentRoute() {
+  const hash = window.location.hash.slice(1);
+  if (hash.startsWith("goal-")) return { view: "goal", goalId: hash.slice(5) };
+  return { view: VIEWS.includes(hash) && hash !== "goal" ? hash : "home", goalId: null };
+}
+
+function showRoute() {
+  const { view } = currentRoute();
+  if (view !== "goal") state.lastListView = view;
+  document.body.dataset.view = view;
+  $("#page-title").textContent = PAGE_TITLES[view];
+  for (const id of VIEWS) $(`#view-${id}`).hidden = id !== view;
+  const activeTab = view === "goal" ? "goals" : view;
+  document.querySelectorAll("[data-tab]").forEach((el) => {
+    const active = el.dataset.tab === activeTab;
+    el.classList.toggle("is-active", active);
+    if (active) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
+  });
+  $("#menu").open = false;
+  if (view === "goal" && state.dashboard) renderGoalPage();
+}
+
+function getAllGoals() {
+  return [...(state.dashboard?.envelopes || []), ...(state.dashboard?.protected_goals || [])];
 }
 
 function getEnvelopeById(id) {
-  return getAllBuckets().find((e) => e.id === id) || null;
+  return getAllGoals().find((e) => e.id === id) || null;
 }
 
 function render() {
   const d = state.dashboard;
   if (!d) return;
-
-  // Sync status
-  const syncEl = $("#sync-status");
-  $("#btn-run-drips").disabled = !d.sync?.fresh;
-  if (d.sync?.last_sync_error) {
-    syncEl.textContent = "Sync error";
-    showBanner(`Last Mercury sync failed: ${d.sync.last_sync_error}`, "error");
-  } else {
-    syncEl.textContent = (d.sync?.fresh ? "" : "Stale · ") + formatSyncTime(d.sync?.last_full_sync_at);
-  }
-
-  // Checking & Safe-to-Spend
-  $("#checking-name").textContent = d.checking ? d.checking.name : "Mercury Checking (not synced yet)";
-  const sts = d.safe_to_spend;
-  const stsEl = $("#sts-amount");
-  stsEl.textContent = d.sync?.fresh ? formatMoney(sts.safe_to_spend_cents) : "Sync needed";
-  stsEl.classList.toggle("is-negative", sts.safe_to_spend_cents < 0);
-
-  const pendingEl = $("#pending-in-note");
-  if (sts.pending_incoming_cents > 0) {
-    pendingEl.textContent = `+${formatMoney(sts.pending_incoming_cents)} pending deposit`;
-    pendingEl.hidden = false;
-  } else {
-    pendingEl.hidden = true;
-  }
-
-  $("#math-available").textContent = formatMoney(sts.checking_available_cents);
-  $("#math-reserved").textContent = `-${formatMoney(sts.reserved_in_envelopes_cents)}`;
-  $("#math-sts").textContent = stsEl.textContent;
-
-  const sweepRow = $("#math-sweep-row");
-  if (sts.pending_sweep_to_savings_cents > 0) {
-    sweepRow.hidden = false;
-    $("#math-sweep").textContent = `-${formatMoney(sts.pending_sweep_to_savings_cents)}`;
-  } else {
-    sweepRow.hidden = true;
-  }
-
-  const overspentRow = $("#math-overspent-row");
-  if (sts.overspent_envelopes_cents > 0) {
-    overspentRow.hidden = false;
-    $("#math-overspent").textContent = `-${formatMoney(sts.overspent_envelopes_cents)}`;
-  } else {
-    overspentRow.hidden = true;
-  }
-
-  // Protected Goals (Savings + virtual Protected Goals)
-  const protectedGoals = d.protected_goals || [];
-  const protectedDisplayCents = Math.max(
-    sts.protected_goals_total_cents || 0,
-    sts.savings_available_cents || 0,
-  );
-  $("#savings-name").textContent = d.savings ? d.savings.name : "Mercury Savings";
-  $("#savings-amount").textContent = formatMoney(protectedDisplayCents);
-  $("#savings-actual-line").textContent =
-    `In Mercury Savings: ${formatMoney(sts.savings_available_cents || 0)}`;
-
-  const sweepCallout = $("#sweep-callout");
-  if (sts.pending_sweep_to_savings_cents > 0) {
-    sweepCallout.hidden = false;
-    sweepCallout.className = "sweep-callout";
-    sweepCallout.textContent = `Sweep ${formatMoney(sts.pending_sweep_to_savings_cents)} from Checking to Savings in Mercury`;
-  } else if (sts.excess_in_savings_cents > 0) {
-    sweepCallout.hidden = false;
-    sweepCallout.className = "sweep-callout is-synced";
-    sweepCallout.textContent = `${formatMoney(sts.excess_in_savings_cents)} in Mercury Savings not assigned to a goal (or ready to move back to Checking)`;
-  } else if (protectedDisplayCents > 0) {
-    sweepCallout.hidden = false;
-    sweepCallout.className = "sweep-callout is-synced";
-    sweepCallout.textContent = "In sync with Mercury Savings";
-  } else {
-    sweepCallout.hidden = true;
-  }
-
-  const miniList = $("#protected-goals-mini");
-  if (protectedGoals.length > 0) {
-    miniList.innerHTML = protectedGoals
-      .map(
-        (g) => `
-        <div class="protected-mini-row" data-fund-protected="${escapeHtml(g.id)}" title="Click to transfer to ${escapeHtml(g.name)}">
-          <span>${escapeHtml(g.name)}</span>
-          <strong>${formatMoney(g.balance_cents)}</strong>
-        </div>
-      `,
-      )
-      .join("");
-    miniList.querySelectorAll("[data-fund-protected]").forEach((row) => {
-      row.addEventListener("click", () => {
-        openTransferModal(SAFE_TO_SPEND_ID, row.dataset.fundProtected);
-      });
-    });
-  } else {
-    miniList.innerHTML = "";
-  }
-
-  // Envelopes
-  const allEnvelopes = d.envelopes || [];
-  $("#envelope-count").textContent = `${allEnvelopes.length} active`;
-  renderEnvelopeGrid($("#overview-envelopes"), allEnvelopes);
-  renderEnvelopeGrid(
-    $("#expenses-grid"),
-    allEnvelopes.filter((e) => e.kind === "expense"),
-  );
-  renderEnvelopeGrid(
-    $("#goals-grid"),
-    allEnvelopes.filter((e) => e.kind === "goal"),
-  );
-  renderEnvelopeGrid($("#protected-goals-grid"), protectedGoals);
-
-  // Activity filter options
-  const filterSel = $("#activity-envelope-filter");
-  const prevFilter = filterSel.value || "all";
-  filterSel.innerHTML =
-    `<option value="all">All envelopes</option>` +
-    `<option value="unassigned">Safe-to-Spend (unassigned)</option>` +
-    allEnvelopes
-      .map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)}</option>`)
-      .join("");
-  filterSel.value = prevFilter;
-
-  // Activity feeds
-  renderActivityList($("#overview-activity"), (d.activity || []).slice(0, 8));
+  renderBalance(d);
+  renderAttention(d);
+  renderGoalGroups($("#home-goals"), d);
+  renderGoalGroups($("#all-goals"), d);
+  renderSavingsStatus(d);
+  renderGoalPage();
+  renderActivityFilter(d);
+  renderActivityList($("#home-activity"), (d.activity || []).slice(0, 8));
   renderFilteredActivity();
-
-  // Rules
   renderRules();
 }
 
-function renderEnvelopeGrid(container, envelopes) {
-  if (!envelopes.length) {
-    container.innerHTML = `<div class="empty-state">No envelopes yet. Create one like Groceries or Car Maintenance, then drag from Safe-to-Spend to fund it.</div>`;
+function renderBalance(d) {
+  const sts = d.safe_to_spend;
+  const fresh = Boolean(d.sync?.fresh);
+  $("#btn-run-drips").disabled = !fresh;
+
+  const syncText = d.sync?.last_sync_error
+    ? "Sync error"
+    : (fresh || !d.sync?.last_full_sync_at ? "" : "Out of date · ") + formatSyncTime(d.sync?.last_full_sync_at);
+  $("#sync-status").textContent = syncText;
+  $("#menu-sync-status").textContent = syncText;
+  if (d.sync?.last_sync_error) {
+    showBanner(`Last Mercury sync failed: ${d.sync.last_sync_error}`, "error");
+  }
+
+  const stsText = fresh ? formatMoney(sts.safe_to_spend_cents) : "Sync needed";
+  $("#sts-amount").textContent = stsText;
+  $("#sts-amount").classList.toggle("is-negative", fresh && sts.safe_to_spend_cents < 0);
+
+  const pendingEl = $("#pending-in-note");
+  pendingEl.hidden = !(sts.pending_incoming_cents > 0);
+  pendingEl.textContent = `+${formatMoney(sts.pending_incoming_cents)} pending deposit`;
+
+  const rows = [
+    ["Checking available balance", formatMoney(sts.checking_available_cents)],
+    ["Set aside in Checking goals", `-${formatMoney(sts.reserved_in_envelopes_cents)}`],
+  ];
+  if (sts.pending_sweep_to_savings_cents > 0) {
+    rows.push(["Waiting to move to Savings", `-${formatMoney(sts.pending_sweep_to_savings_cents)}`]);
+  }
+  rows.push(["Safe-to-Spend", stsText]);
+  $("#math-list").innerHTML = rows
+    .map(
+      ([label, value], i) =>
+        `<div class="math-row ${i === rows.length - 1 ? "math-total" : ""}"><dt>${label}</dt><dd>${value}</dd></div>`,
+    )
+    .join("");
+  const note = $("#math-note");
+  note.hidden = !(sts.overspent_envelopes_cents > 0);
+  note.textContent = `Goals are over by ${formatMoney(sts.overspent_envelopes_cents)}. That money has already left Checking, so it isn't subtracted again.`;
+}
+
+function renderAttention(d) {
+  const rows = attentionItems(d).map((item) => {
+    const name = item.goal ? escapeHtml(item.goal.name) : "";
+    const id = item.goal ? escapeHtml(item.goal.id) : "";
+    if (item.type === "sync") {
+      return ["Balances are out of date", `<button type="button" class="link-btn" data-attention="sync">Sync</button>`];
+    }
+    if (item.type === "overspent") {
+      return [
+        `${name} is over by ${formatMoney(item.cents)}`,
+        `<button type="button" class="link-btn" data-attention="cover" data-id="${id}" data-cents="${item.cents}">Cover</button>`,
+      ];
+    }
+    if (item.type === "sweep") {
+      return [`Move ${formatMoney(item.cents)} to Savings`, `<a class="link-btn" href="#goals">Details</a>`];
+    }
+    if (item.type === "skipped") {
+      return [`Auto-fund for ${name} was skipped`, `<a class="link-btn" href="#goal-${id}">View</a>`];
+    }
+    return [
+      item.count === 1 ? "1 recent purchase needs a goal" : `${item.count} recent purchases need a goal`,
+      `<button type="button" class="link-btn" data-attention="unsorted">Sort</button>`,
+    ];
+  });
+  const el = $("#attention");
+  el.hidden = rows.length === 0;
+  el.innerHTML = rows
+    .map(([text, action]) => `<div class="attention-row"><span>${text}</span>${action}</div>`)
+    .join("");
+}
+
+$("#attention").addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-attention]");
+  if (!btn) return;
+  if (btn.dataset.attention === "sync") syncMercury();
+  if (btn.dataset.attention === "cover") {
+    openTransferModal(SAFE_TO_SPEND_ID, btn.dataset.id);
+    $("#transfer-amount").value = (Number(btn.dataset.cents) / 100).toFixed(2);
+    updateTransferPreview();
+  }
+  if (btn.dataset.attention === "unsorted") {
+    $("#activity-search").value = "";
+    $("#activity-goal-filter").value = "needs-goal";
+    renderFilteredActivity();
+    window.location.hash = "activity";
+  }
+});
+
+/* Goals */
+function formatMonth(iso) {
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+function showsProgress(goal) {
+  return Boolean(goalTarget(goal).cents) && (goal.account_role === "protected_savings" || isSavingGoal(goal));
+}
+
+function scheduleText(schedule) {
+  return schedule.active === 1 && schedule.mode === "fixed_amount" && schedule.next_drip_cents > 0
+    ? `+${schedule.summary}`
+    : schedule.summary;
+}
+
+function goalDetailText(goal) {
+  const target = goalTarget(goal);
+  if (showsProgress(goal)) {
+    return `of ${formatMoney(target.cents)}${target.date ? ` by ${formatMonth(target.date)}` : ""}`;
+  }
+  if (goal.balance_cents < 0) return "Over. Cover it from Safe-to-Spend.";
+  if (goal.schedule) return scheduleText(goal.schedule);
+  if (target.cents) return `of ${formatMoney(target.cents)}`;
+  return "No auto-fund";
+}
+
+function progressBar(goal) {
+  if (!showsProgress(goal)) return "";
+  const pct = Math.max(0, Math.min(100, Math.round((goal.balance_cents / goalTarget(goal).cents) * 100)));
+  return `<span class="progress-track" role="img" aria-label="${pct}% funded"><span class="progress-fill" style="width: ${pct}%; background: ${escapeHtml(goal.color)}"></span></span>`;
+}
+
+function goalCard(goal) {
+  return `
+    <a class="goal-card" href="#goal-${escapeHtml(goal.id)}" draggable="true" data-goal-id="${escapeHtml(goal.id)}">
+      <span class="goal-name">${escapeHtml(goal.name)}</span>
+      <span class="goal-balance ${goal.balance_cents < 0 ? "is-negative" : ""}">${formatMoney(goal.balance_cents)}</span>
+      <span class="goal-detail">${escapeHtml(goalDetailText(goal))}</span>
+      ${progressBar(goal)}
+    </a>`;
+}
+
+function renderGoalGroups(container, d) {
+  const groups = groupGoals(d);
+  const sections = [
+    ["Everyday", groups.everyday],
+    ["Saving toward", groups.saving],
+    ["Protected in Savings", groups.protected],
+  ].filter(([, goals]) => goals.length > 0);
+
+  container.innerHTML = sections.length
+    ? sections
+        .map(
+          ([title, goals]) =>
+            `<section><h2>${title}</h2><div class="goal-list">${goals.map(goalCard).join("")}</div></section>`,
+        )
+        .join("") + `<button type="button" class="btn btn-secondary new-goal-btn" data-new-goal>New goal</button>`
+    : `<div class="empty-state">No goals yet. Create one like Groceries or a trip, then move money into it.<br /><button type="button" class="btn btn-primary" data-new-goal>New goal</button></div>`;
+}
+
+function renderSavingsStatus(d) {
+  const sts = d.safe_to_spend;
+  const inSavings = `${formatMoney(sts.savings_available_cents || 0)} is in Mercury Savings.`;
+  $("#savings-status-text").textContent =
+    sts.pending_sweep_to_savings_cents > 0
+      ? `${inSavings} Your protected goals need ${formatMoney(sts.pending_sweep_to_savings_cents)} more. Make that transfer from Checking in Mercury and this reminder clears after the next sync.`
+      : sts.excess_in_savings_cents > 0
+        ? `${inSavings} ${formatMoney(sts.excess_in_savings_cents)} of it isn't assigned to a protected goal.`
+        : `${inSavings} It matches your protected goals.`;
+}
+
+function renderGoalPage() {
+  const { view, goalId } = currentRoute();
+  if (view !== "goal") return;
+  const goal = getEnvelopeById(goalId);
+  const back = `<a class="back-link" href="#${state.lastListView}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>Back</a>`;
+  const el = $("#view-goal");
+  if (!goal) {
+    el.innerHTML = `<div class="goal-top">${back}</div><div class="empty-state">This goal was archived or doesn't exist.</div>`;
     return;
   }
 
-  container.innerHTML = envelopes
-    .map((env) => {
-      const target = env.target_cents;
-      const bal = env.balance_cents;
-      const pct = target && target > 0 ? Math.max(0, Math.min(100, Math.round((bal / target) * 100))) : null;
-      const isNegative = bal < 0;
-      const targetLine = target
-        ? `${formatMoney(bal)} of ${formatMoney(target)}${env.target_date ? ` by ${env.target_date}` : ""}`
-        : env.kind === "goal"
-          ? "Open savings goal"
-          : "Flexible spending envelope";
-      const schedLine = env.schedule ? env.schedule.summary : null;
-      const skipWarning = env.schedule?.last_skipped_reason;
+  const isProtected = goal.account_role === "protected_savings";
+  const target = goalTarget(goal);
+  const summary = showsProgress(goal)
+    ? `saved ${goalDetailText(goal)}`
+    : goal.balance_cents < 0
+      ? "over. Safe-to-Spend is covering it."
+      : "left to spend. Leftovers stay here and build up.";
+  const sched = goal.schedule;
+  const txns = (state.dashboard.activity || []).filter((t) => t.envelope_id === goal.id).slice(0, 10);
+  const rules = state.rules.filter((r) => r.envelope_id === goal.id);
 
-      return `
-        <article
-          class="envelope-card"
-          style="--env-color: ${escapeHtml(env.color)}"
-          draggable="true"
-          data-envelope-id="${escapeHtml(env.id)}"
-        >
-          <div class="envelope-head">
-            <h3 class="envelope-name">${escapeHtml(env.name)}</h3>
-            <span class="envelope-balance ${isNegative ? "is-negative" : ""}">${formatMoney(bal)}</span>
-          </div>
-          ${
-            pct !== null
-              ? `<div class="progress-track" aria-label="${pct}% funded">
-                   <div class="progress-fill ${isNegative ? "is-overspent" : ""}" style="width: ${pct}%"></div>
-                 </div>`
-              : ""
-          }
-          <div class="envelope-meta">${escapeHtml(targetLine)}</div>
-          ${schedLine ? `<div class="envelope-meta">Auto: ${escapeHtml(schedLine)}</div>` : ""}
-          ${skipWarning ? `<div class="envelope-warning">${escapeHtml(skipWarning)}</div>` : ""}
-          <div class="envelope-actions">
-            <button type="button" class="link-btn" data-action="fund" data-id="${escapeHtml(env.id)}">Fund</button>
-            <button type="button" class="link-btn" data-action="schedule" data-id="${escapeHtml(env.id)}">${env.schedule ? "Edit drip" : "Auto-drip"}</button>
-            <button type="button" class="link-btn" data-action="edit" data-id="${escapeHtml(env.id)}">Edit</button>
-          </div>
-        </article>
-      `;
-    })
-    .join("");
-
-  container.querySelectorAll(".envelope-card").forEach((card) => {
-    const envId = card.dataset.envelopeId;
-
-    card.addEventListener("dragstart", (ev) => {
-      state.dragSourceId = envId;
-      ev.dataTransfer.setData("text/plain", envId);
-      ev.dataTransfer.effectAllowed = "move";
-    });
-
-    card.addEventListener("dragover", (ev) => {
-      if (!state.dragSourceId || state.dragSourceId === envId) return;
-      ev.preventDefault();
-      ev.dataTransfer.dropEffect = "move";
-      card.classList.add("is-drop-target");
-    });
-
-    card.addEventListener("dragleave", () => {
-      card.classList.remove("is-drop-target");
-    });
-
-    card.addEventListener("drop", (ev) => {
-      ev.preventDefault();
-      card.classList.remove("is-drop-target");
-      const fromId = state.dragSourceId || ev.dataTransfer.getData("text/plain");
-      state.dragSourceId = null;
-      if (fromId && fromId !== envId) {
-        openTransferModal(fromId, envId);
-      }
-    });
-  });
-
-  container.querySelectorAll("[data-action]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.id;
-      const action = btn.dataset.action;
-      if (action === "fund") openTransferModal(SAFE_TO_SPEND_ID, id);
-      if (action === "edit") openEnvelopeModal(getEnvelopeById(id));
-      if (action === "schedule") openScheduleModal(getEnvelopeById(id));
-    });
-  });
+  el.innerHTML = `
+    <div class="goal-top">${back}<button type="button" class="link-btn" data-goal-action="edit">Edit</button></div>
+    <header class="goal-hero">
+      <h1>${escapeHtml(goal.name)}</h1>
+      <div class="goal-hero-amount ${goal.balance_cents < 0 ? "is-negative" : ""}">${formatMoney(goal.balance_cents)}</div>
+      <p>${escapeHtml(summary)}</p>
+      ${progressBar(goal)}
+      ${!showsProgress(goal) && target.cents ? `<p>Target ${formatMoney(target.cents)}</p>` : ""}
+    </header>
+    <div class="goal-actions">
+      <button type="button" class="btn btn-primary" data-goal-action="add">Add money</button>
+      <button type="button" class="btn btn-secondary" data-goal-action="take">Take money out</button>
+    </div>
+    <section>
+      <h2>Auto-fund</h2>
+      <div class="detail-list">
+        <div class="detail-row">
+          <span>
+            <strong>${escapeHtml(sched ? scheduleText(sched) : "Off")}</strong>
+            ${sched?.active === 1 ? `<span class="muted-line">Next on ${escapeHtml(formatShortDate(`${sched.next_run_date}T12:00:00`))}</span>` : ""}
+            ${sched?.last_skipped_reason ? `<span class="text-danger">${escapeHtml(sched.last_skipped_reason)}</span>` : ""}
+          </span>
+          <button type="button" class="link-btn" data-goal-action="schedule">${sched ? "Change" : "Set up"}</button>
+        </div>
+      </div>
+    </section>
+    ${
+      isProtected
+        ? ""
+        : `<section>
+            <h2>Recent transactions</h2>
+            <div id="goal-activity" class="activity-list"></div>
+          </section>
+          ${rules.length ? `<section><h2>Merchants that always land here</h2><div class="detail-list">${rules.map(ruleRow).join("")}</div></section>` : ""}`
+    }`;
+  if (!isProtected) renderActivityList($("#goal-activity"), txns, "Nothing here in your latest activity.");
 }
 
+$("#view-goal").addEventListener("click", (ev) => {
+  const action = ev.target.closest("[data-goal-action]")?.dataset.goalAction;
+  const goal = action && getEnvelopeById(currentRoute().goalId);
+  if (!goal) return;
+  if (action === "add") openTransferModal(SAFE_TO_SPEND_ID, goal.id);
+  if (action === "take") openTransferModal(goal.id, SAFE_TO_SPEND_ID);
+  if (action === "edit") openEnvelopeModal(goal);
+  if (action === "schedule") openScheduleModal(goal);
+});
+
+/* Drag to fund: Safe-to-Spend onto a goal, a goal onto another, or a goal back onto Safe-to-Spend. */
+function dropTargetId(el) {
+  const target = el.closest?.("[data-goal-id], #sts-card");
+  if (!target) return null;
+  return { el: target, id: target.dataset.goalId || SAFE_TO_SPEND_ID };
+}
+
+document.addEventListener("dragstart", (ev) => {
+  const source = dropTargetId(ev.target);
+  if (!source) return;
+  state.dragSourceId = source.id;
+  ev.dataTransfer.setData("text/plain", source.id);
+  ev.dataTransfer.effectAllowed = "move";
+  source.el.classList.add("is-dragging");
+});
+document.addEventListener("dragover", (ev) => {
+  const target = state.dragSourceId && dropTargetId(ev.target);
+  document.querySelectorAll(".is-drop-target").forEach((el) => {
+    if (el !== target?.el) el.classList.remove("is-drop-target");
+  });
+  if (!target || target.id === state.dragSourceId) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = "move";
+  target.el.classList.add("is-drop-target");
+});
+document.addEventListener("drop", (ev) => {
+  const fromId = state.dragSourceId;
+  const target = fromId && dropTargetId(ev.target);
+  if (!target || target.id === fromId) return;
+  ev.preventDefault();
+  openTransferModal(fromId, target.id);
+});
+document.addEventListener("dragend", () => {
+  state.dragSourceId = null;
+  document.querySelectorAll(".is-dragging, .is-drop-target").forEach((el) => {
+    el.classList.remove("is-dragging", "is-drop-target");
+  });
+});
+
+/* Activity */
 function getMerchantDisplay(txn) {
   return txn.merchant_name || txn.counterparty_name || txn.bank_description || "Mercury transaction";
+}
+
+function renderActivityFilter(d) {
+  const select = $("#activity-goal-filter");
+  const previous = select.value;
+  select.innerHTML =
+    `<option value="all">All transactions</option>` +
+    `<option value="needs-goal">Needs a goal</option>` +
+    `<option value="unassigned">Safe-to-Spend</option>` +
+    (d.envelopes || []).map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)}</option>`).join("");
+  select.value = previous;
+  if (!select.value) select.value = "all";
 }
 
 function renderFilteredActivity() {
   const d = state.dashboard;
   if (!d) return;
-  const query = ($("#activity-search").value || "").trim().toLowerCase();
-  const filter = $("#activity-envelope-filter").value || "all";
-
+  const query = $("#activity-search").value.trim().toLowerCase();
+  const filter = $("#activity-goal-filter").value || "all";
   const filtered = (d.activity || []).filter((t) => {
-    if (filter === "unassigned" && t.envelope_id !== null) return false;
-    if (filter !== "all" && filter !== "unassigned" && t.envelope_id !== filter) return false;
-    if (query) {
-      const hay = [t.merchant_name, t.counterparty_name, t.bank_description, t.note]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      if (!hay.includes(query)) return false;
-    }
-    return true;
+    if (filter === "needs-goal" && !needsGoal(t)) return false;
+    if (filter === "unassigned" && (t.envelope_id || t.account_role !== "primary_checking")) return false;
+    if (!["all", "needs-goal", "unassigned"].includes(filter) && t.envelope_id !== filter) return false;
+    if (!query) return true;
+    return [t.merchant_name, t.counterparty_name, t.bank_description, t.note]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(query);
   });
-
-  renderActivityList($("#full-activity"), filtered);
+  const empty = !(d.activity || []).length
+    ? undefined
+    : filter === "needs-goal" && !query
+      ? "Every purchase here has been sorted."
+      : "No transactions match.";
+  renderActivityList($("#full-activity"), filtered, empty);
 }
 
-function renderActivityList(container, txns) {
+function goalChip(txn) {
+  if (!canAssign(txn)) return "";
+  const id = escapeHtml(txn.id);
+  if (needsGoal(txn)) {
+    return `<button type="button" class="chip chip-choose" data-pick-goal="${id}">Choose goal</button>`;
+  }
+  const label = txn.envelope_id ? txn.envelope_name || "Archived goal" : "Safe-to-Spend";
+  return `<button type="button" class="chip" data-pick-goal="${id}" aria-label="Goal: ${escapeHtml(label)}. Change">${escapeHtml(label)}</button>`;
+}
+
+function renderActivityList(container, txns, emptyText = "No transactions yet. Sync Mercury from the menu to pull your latest activity.") {
   if (!txns.length) {
-    container.innerHTML = `<div class="empty-state">No transactions to display. Click Sync Mercury to pull your latest activity.</div>`;
+    container.innerHTML = `<div class="empty-state">${escapeHtml(emptyText)}</div>`;
     return;
   }
-
-  const envelopes = state.dashboard?.envelopes || [];
-  const optionsHtml =
-    `<option value="">Safe-to-Spend</option>` +
-    envelopes.map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)}</option>`).join("");
-
   container.innerHTML = txns
     .map((t) => {
-      const merchant = getMerchantDisplay(t);
-      const isCredit = t.amount_cents > 0;
-      const statusLabel = t.status === "pending" ? "Pending" : t.status === "sent" ? "Settled" : t.status;
-      const prompt = state.pendingRulePrompts.get(t.id);
-
-      const isCheckingTxn = !t.account_role || t.account_role === "primary_checking";
-      const isPendingDeposit = isCredit && t.status === "pending";
-      const isInactive = t.status === "cancelled" || t.status === "failed";
-      const showEnvelopeControl = isCheckingTxn && !isPendingDeposit && !isInactive;
-      const controlLabel = isCredit ? "Credit to" : "Spent from";
-      const accountSuffix = !isCheckingTxn && t.account_name ? ` · ${t.account_name} (Protected Goals)` : "";
-
+      const notes = [formatShortDate(t.posted_at || t.created_at)];
+      if (t.status !== "sent") notes.push(t.status);
+      if (t.account_role !== "primary_checking" && t.account_name) notes.push(t.account_name);
       return `
-        <div class="activity-row" data-txn-id="${escapeHtml(t.id)}">
-          <div class="activity-main">
-            <div>
-              <div class="activity-merchant">${escapeHtml(merchant)}</div>
-              <div class="activity-sub">${escapeHtml(formatShortDate(t.posted_at || t.created_at))} · ${escapeHtml(statusLabel)}${escapeHtml(accountSuffix)}${t.assignment_source === "rule" ? " · Matched by rule" : ""}</div>
-            </div>
-            <div class="activity-amount ${isCredit ? "is-credit" : ""}">${formatSignedMoney(t.amount_cents)}</div>
-          </div>
-          ${
-            showEnvelopeControl
-              ? `<div class="activity-controls">
-                   <label for="txn-env-${escapeHtml(t.id)}">${controlLabel}</label>
-                   <select id="txn-env-${escapeHtml(t.id)}" class="select txn-envelope-select" data-txn-id="${escapeHtml(t.id)}">
-                     ${optionsHtml}
-                   </select>
-                 </div>`
-              : isCheckingTxn && isPendingDeposit
-                ? `<div class="activity-sub">Adds to Safe-to-Spend once settled</div>`
-                : ""
-          }
-          ${
-            prompt
-              ? `<div class="remember-bar">
-                   <label>
-                     <input type="checkbox" class="retro-check" checked />
-                     <span>Always assign "${escapeHtml(prompt.merchantLabel)}" to ${escapeHtml(prompt.envelopeName)}</span>
-                   </label>
-                   <div>
-                     <button type="button" class="btn btn-primary btn-save-rule" data-txn-id="${escapeHtml(t.id)}">Remember</button>
-                     <button type="button" class="btn btn-ghost btn-dismiss-rule" data-txn-id="${escapeHtml(t.id)}">Not now</button>
-                   </div>
-                 </div>`
-              : ""
-          }
-        </div>
-      `;
+        <div class="activity-row">
+          <span class="activity-main">
+            <span class="activity-merchant">${escapeHtml(getMerchantDisplay(t))}</span>
+            <span class="muted-line">${escapeHtml(notes.join(" · "))}</span>
+          </span>
+          ${goalChip(t)}
+          <span class="activity-amount ${t.amount_cents > 0 ? "is-credit" : ""}">${formatSignedMoney(t.amount_cents)}</span>
+        </div>`;
     })
     .join("");
+}
 
-  container.querySelectorAll(".txn-envelope-select").forEach((sel) => {
-    const txnId = sel.dataset.txnId;
-    const txn = txns.find((x) => x.id === txnId);
-    sel.value = txn?.envelope_id || "";
+/* Goal picker */
+function openGoalPicker(txnId) {
+  const txn = (state.dashboard?.activity || []).find((t) => t.id === txnId);
+  if (!txn) return;
+  state.pickerTxnId = txnId;
+  const merchant = getMerchantDisplay(txn);
+  const goals = state.dashboard.envelopes || [];
+  $("#picker-sub").textContent = `${merchant} · ${formatSignedMoney(txn.amount_cents)} · ${formatShortDate(txn.posted_at || txn.created_at)}`;
+  $("#picker-remember").checked = false;
+  $("#picker-remember-wrap").hidden = goals.length === 0;
+  $("#picker-remember-label").textContent = `Always use the goal I pick for ${merchant}, including past ones I haven't sorted`;
 
-    sel.addEventListener("change", async () => {
-      const nextEnvId = sel.value || null;
-      try {
-        await api(`/api/transactions/${encodeURIComponent(txnId)}/envelope`, {
-          method: "PATCH",
-          body: JSON.stringify({ envelope_id: nextEnvId }),
-        });
-        if (nextEnvId) {
-          const env = getEnvelopeById(nextEnvId);
-          state.pendingRulePrompts.set(txnId, {
-            envelopeId: nextEnvId,
-            envelopeName: env?.name || "Envelope",
-            merchantLabel: getMerchantDisplay(txn),
-          });
-        } else {
-          state.pendingRulePrompts.delete(txnId);
-        }
-        await refreshAll();
-      } catch (err) {
-        showBanner(err.message, "error");
-      }
+  const option = (id, name, detail, selected) => `
+    <button type="button" class="picker-option ${selected ? "is-selected" : ""}" data-goal-choice="${escapeHtml(id)}" ${selected ? 'aria-current="true"' : ""}>
+      <span>${escapeHtml(name)}</span><span class="muted-line">${escapeHtml(detail)}</span>
+    </button>`;
+  $("#picker-options").innerHTML =
+    goals.map((g) => option(g.id, g.name, formatMoney(g.balance_cents), g.id === txn.envelope_id)).join("") +
+    option("", "Leave in Safe-to-Spend", "Just this one", !txn.envelope_id && txn.assignment_source === "manual") +
+    (goals.length ? "" : `<button type="button" class="btn btn-primary" data-new-goal>New goal</button>`);
+  $("#picker-dialog").showModal();
+}
+
+$("#picker-options").addEventListener("click", async (ev) => {
+  const choice = ev.target.closest("[data-goal-choice]");
+  if (!choice) return;
+  const goalId = choice.dataset.goalChoice || null;
+  const txn = (state.dashboard?.activity || []).find((t) => t.id === state.pickerTxnId);
+  if (!txn) return;
+  const remember = Boolean(goalId) && $("#picker-remember").checked;
+  const buttons = $("#picker-options").querySelectorAll("button");
+  buttons.forEach((b) => (b.disabled = true));
+  $("#picker-dialog").close();
+  await save(async () => {
+    const res = await api(`/api/transactions/${encodeURIComponent(txn.id)}/envelope`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        envelope_id: goalId,
+        ...(remember ? { remember_rule: true, apply_to_existing: true } : {}),
+      }),
     });
+    const merchant = getMerchantDisplay(txn);
+    const goalName = goalId ? getEnvelopeById(goalId)?.name : "Safe-to-Spend";
+    if (!res.rule_created) return `${merchant} is now in ${goalName}.`;
+    const past = res.retroactively_matched;
+    return `${merchant} will always go to ${goalName}.${past > 0 ? ` Sorted ${past} past transaction${past === 1 ? "" : "s"} too.` : ""}`;
   });
+});
 
-  container.querySelectorAll(".btn-save-rule").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const txnId = btn.dataset.txnId;
-      const prompt = state.pendingRulePrompts.get(txnId);
-      if (!prompt) return;
-      try {
-        const res = await api(`/api/transactions/${encodeURIComponent(txnId)}/envelope`, {
-          method: "PATCH",
-          body: JSON.stringify({
-            envelope_id: prompt.envelopeId,
-            remember_rule: true,
-            apply_to_existing: true,
-          }),
-        });
-        state.pendingRulePrompts.delete(txnId);
-        const extra = res.retroactively_matched > 0 ? ` and updated ${res.retroactively_matched} past transaction(s)` : "";
-        showBanner(`Saved merchant rule for "${prompt.merchantLabel}"${extra}.`, "success");
-        await refreshAll();
-      } catch (err) {
-        showBanner(err.message, "error");
-      }
-    });
-  });
+/* Rules */
+const RULE_TYPE_LABELS = {
+  counterparty_id: "Counterparty ID",
+  counterparty_name: "Merchant name",
+  description_contains: "Description contains",
+};
 
-  container.querySelectorAll(".btn-dismiss-rule").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.pendingRulePrompts.delete(btn.dataset.txnId);
-      render();
-    });
-  });
+function ruleRow(rule) {
+  return `
+    <div class="detail-row">
+      <span>
+        <strong>${escapeHtml(rule.match_value)}</strong>
+        <span class="muted-line">${escapeHtml(RULE_TYPE_LABELS[rule.match_type] || rule.match_type)} → ${escapeHtml(rule.envelope_name)}</span>
+      </span>
+      <button type="button" class="link-btn text-danger" data-delete-rule="${escapeHtml(rule.id)}">Remove</button>
+    </div>`;
 }
 
 function renderRules() {
-  const envelopes = state.dashboard?.envelopes || [];
-  const envSel = $("#rule-envelope-id");
-  envSel.innerHTML = envelopes.length
-    ? envelopes.map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)}</option>`).join("")
-    : `<option value="">Create an envelope first</option>`;
-
-  const list = $("#rules-list");
-  if (!state.rules.length) {
-    list.innerHTML = `<div class="empty-state">No merchant rules yet. Assign a transaction in Activity and click Remember, or add one above.</div>`;
-    return;
-  }
-
-  const typeLabels = {
-    counterparty_id: "Counterparty ID",
-    counterparty_name: "Merchant name",
-    description_contains: "Description contains",
-  };
-
-  list.innerHTML = state.rules
-    .map(
-      (r) => `
-      <div class="rule-row">
-        <div>
-          <strong>${escapeHtml(r.match_value)}</strong>
-          <span class="muted-line"> (${escapeHtml(typeLabels[r.match_type] || r.match_type)}) → ${escapeHtml(r.envelope_name)}</span>
-        </div>
-        <button type="button" class="link-btn text-danger" data-delete-rule="${escapeHtml(r.id)}">Remove</button>
-      </div>
-    `,
-    )
-    .join("");
-
-  list.querySelectorAll("[data-delete-rule]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      try {
-        await api(`/api/rules/${encodeURIComponent(btn.dataset.deleteRule)}`, { method: "DELETE" });
-        showBanner("Merchant rule removed.", "success");
-        await refreshAll();
-      } catch (err) {
-        showBanner(err.message, "error");
-      }
-    });
-  });
+  const goals = state.dashboard?.envelopes || [];
+  const select = $("#rule-envelope-id");
+  const previous = select.value;
+  select.innerHTML = goals.length
+    ? goals.map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name)}</option>`).join("")
+    : `<option value="">Create a goal first</option>`;
+  if (goals.some((g) => g.id === previous)) select.value = previous;
+  $("#rules-list").innerHTML = state.rules.length
+    ? state.rules.map(ruleRow).join("")
+    : `<div class="empty-state">No rules yet. Add one above, or tick "Always use the goal I pick" when you choose a goal for a purchase.</div>`;
 }
 
 /* Modals */
@@ -497,11 +535,11 @@ function openTransferModal(defaultFrom = SAFE_TO_SPEND_ID, defaultTo = "") {
     : `<option value="${PROTECTED_GOALS_DEFAULT_ID}">Protected Savings ($0.00)</option>`;
 
   const options =
-    `<optgroup label="Checking pool">` +
+    `<optgroup label="Checking">` +
     `<option value="${SAFE_TO_SPEND_ID}">Safe-to-Spend (${state.dashboard.sync.fresh ? formatMoney(state.dashboard.safe_to_spend.safe_to_spend_cents) : "Sync needed"})</option>` +
     checkingOpts +
     `</optgroup>` +
-    `<optgroup label="Protected Goals">` +
+    `<optgroup label="Protected in Savings">` +
     protectedOpts +
     `</optgroup>`;
 
@@ -564,7 +602,7 @@ function updateTransferPreview() {
   const preview = $("#transfer-preview");
 
   if (!cents || cents <= 0 || fromId === toId) {
-    preview.textContent = "This updates your virtual envelopes only. No money leaves Mercury.";
+    preview.textContent = "This updates your virtual goals only. No money leaves Mercury.";
     return;
   }
 
@@ -573,7 +611,7 @@ function updateTransferPreview() {
       ? "Safe-to-Spend"
       : id === PROTECTED_GOALS_DEFAULT_ID
         ? "Protected Savings"
-        : getEnvelopeById(id)?.name || "Envelope";
+        : getEnvelopeById(id)?.name || "Goal";
 
   const dest = getEnvelopeById(toId);
   const isToProtected =
@@ -584,26 +622,18 @@ function updateTransferPreview() {
   preview.textContent = `Moves ${formatMoney(cents)} from ${labelFor(fromId)} to ${labelFor(toId)}.${extra}`;
 }
 
-function openEnvelopeModal(envelope, defaultKind = "expense", defaultRole = "primary_checking") {
-  const role = envelope?.account_role || defaultRole;
-  const isProtected = role === "protected_savings";
-  $("#envelope-modal-title").textContent = envelope
-    ? `Edit ${envelope.name}`
-    : isProtected
-      ? "New protected goal"
-      : "New envelope";
-  $("#env-id").value = envelope?.id || "";
-  $("#env-account-role").value = role;
-  $("#env-name").value = envelope?.name || "";
-  $("#env-kind").value = isProtected ? "goal" : envelope?.kind || defaultKind;
-  $("#env-kind-wrap").hidden = isProtected;
-  $("#env-target").value = envelope?.target_cents ? (envelope.target_cents / 100).toFixed(2) : "";
-  $("#env-target-date").value = envelope?.target_date || "";
+function openEnvelopeModal(goal) {
+  $("#envelope-modal-title").textContent = goal ? `Edit ${goal.name}` : "New goal";
+  $("#env-id").value = goal?.id || "";
+  $("#env-account-role").value = goal?.account_role || "primary_checking";
+  $("#env-role-wrap").hidden = Boolean(goal); // a goal can't change accounts once it holds money
+  $("#env-name").value = goal?.name || "";
+  $("#env-target").value = goal?.target_cents ? (goal.target_cents / 100).toFixed(2) : "";
+  $("#env-target-date").value = goal?.target_date || "";
   $("#env-initial").value = "";
-  $("#env-initial-wrap").hidden = Boolean(envelope);
-  $("#env-color").value =
-    envelope?.color || (isProtected ? "#1d4ed8" : defaultKind === "goal" ? "#0369a1" : "#0d7a6f");
-  $("#btn-archive-envelope").hidden = !envelope;
+  $("#env-initial-wrap").hidden = Boolean(goal);
+  $("#env-color").value = goal?.color || "#0d7a6f";
+  $("#btn-archive-envelope").hidden = !goal;
   $("#envelope-dialog").showModal();
   $("#env-name").focus();
 }
@@ -658,7 +688,7 @@ function updateSchedulePreview() {
   if (mode === "fixed_amount") {
     const amt = dollarsToCents($("#sched-fixed-amount").value);
     preview.textContent = amt > 0
-      ? `Sets aside ${formatMoney(amt)} (${cadence}) from Safe-to-Spend into ${env?.name || "this envelope"}.`
+      ? `Sets aside ${formatMoney(amt)} (${cadence}) from Safe-to-Spend into ${env?.name || "this goal"}.`
       : "Enter a positive amount per period.";
     return;
   }
@@ -669,7 +699,7 @@ function updateSchedulePreview() {
   const remaining = Math.max(0, targetCents - currentBal);
 
   if (!targetCents || !targetDate) {
-    preview.textContent = "Enter a target amount and date to calculate each drip.";
+    preview.textContent = "Enter a target amount and date to calculate each amount.";
     return;
   }
 
@@ -694,105 +724,69 @@ function updateSchedulePreview() {
 }
 
 /* Wire events */
-document.querySelectorAll("[data-tab]").forEach((el) => {
-  el.addEventListener("click", (ev) => {
-    ev.preventDefault();
-    setActiveTab(el.dataset.tab);
-  });
+window.addEventListener("hashchange", () => {
+  showRoute();
+  window.scrollTo({ top: 0, behavior: "instant" });
+});
+
+document.addEventListener("click", (ev) => {
+  const pick = ev.target.closest("[data-pick-goal]");
+  if (pick) openGoalPicker(pick.dataset.pickGoal);
+
+  if (ev.target.closest("[data-new-goal]")) {
+    $("#picker-dialog").close();
+    openEnvelopeModal(null);
+  }
+
+  const ruleId = ev.target.closest("[data-delete-rule]")?.dataset.deleteRule;
+  if (ruleId) {
+    save(async () => {
+      await api(`/api/rules/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
+      return "Merchant rule removed.";
+    });
+  }
+
+  // Close the menu after choosing something in it or clicking elsewhere.
+  if (!ev.target.closest("#menu > summary")) $("#menu").open = false;
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && $("#menu").open) {
+    $("#menu").open = false;
+    $("#menu > summary").focus();
+  }
 });
 
 document.querySelectorAll("[data-close-modal]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    btn.closest("dialog")?.close();
-  });
+  btn.addEventListener("click", () => btn.closest("dialog")?.close());
 });
 
-document.querySelectorAll("[data-new-kind]").forEach((btn) => {
-  btn.addEventListener("click", () => openEnvelopeModal(null, btn.dataset.newKind, "primary_checking"));
-});
-
-document.querySelectorAll("[data-new-protected]").forEach((btn) => {
-  btn.addEventListener("click", () => openEnvelopeModal(null, "goal", "protected_savings"));
-});
-
-$("#btn-new-envelope").addEventListener("click", () => openEnvelopeModal(null, "expense", "primary_checking"));
 $("#btn-move-money").addEventListener("click", () => openTransferModal(SAFE_TO_SPEND_ID));
-$("#btn-fund-protected").addEventListener("click", () =>
-  openTransferModal(SAFE_TO_SPEND_ID, PROTECTED_GOALS_DEFAULT_ID),
-);
-$("#btn-new-protected").addEventListener("click", () =>
-  openEnvelopeModal(null, "goal", "protected_savings"),
-);
+$("#btn-math").addEventListener("click", () => $("#math-dialog").showModal());
 
-// Protected Goals drop target (drag Safe-to-Spend or any envelope onto Protected Goals)
-const savingsCard = $("#savings-card");
-savingsCard.addEventListener("dragover", (ev) => {
-  if (!state.dragSourceId) return;
-  ev.preventDefault();
-  ev.dataTransfer.dropEffect = "move";
-  savingsCard.classList.add("is-drop-target");
-});
-savingsCard.addEventListener("dragleave", () => {
-  savingsCard.classList.remove("is-drop-target");
-});
-savingsCard.addEventListener("drop", (ev) => {
-  ev.preventDefault();
-  savingsCard.classList.remove("is-drop-target");
-  const fromId = state.dragSourceId || ev.dataTransfer.getData("text/plain");
-  state.dragSourceId = null;
-  if (fromId) {
-    openTransferModal(fromId, PROTECTED_GOALS_DEFAULT_ID);
-  }
-});
-
-// Safe-to-Spend drag source
-const stsCard = $("#sts-card");
-stsCard.addEventListener("dragstart", (ev) => {
-  state.dragSourceId = SAFE_TO_SPEND_ID;
-  ev.dataTransfer.setData("text/plain", SAFE_TO_SPEND_ID);
-  ev.dataTransfer.effectAllowed = "move";
-  stsCard.classList.add("is-dragging");
-});
-stsCard.addEventListener("dragend", () => {
-  state.dragSourceId = null;
-  stsCard.classList.remove("is-dragging");
-});
-// Allow dragging an envelope back onto Safe-to-Spend to release funds
-stsCard.addEventListener("dragover", (ev) => {
-  if (!state.dragSourceId || state.dragSourceId === SAFE_TO_SPEND_ID) return;
-  ev.preventDefault();
-  ev.dataTransfer.dropEffect = "move";
-});
-stsCard.addEventListener("drop", (ev) => {
-  ev.preventDefault();
-  const fromId = state.dragSourceId || ev.dataTransfer.getData("text/plain");
-  state.dragSourceId = null;
-  if (fromId && fromId !== SAFE_TO_SPEND_ID) {
-    openTransferModal(fromId, SAFE_TO_SPEND_ID);
-  }
-});
-
-$("#btn-sync").addEventListener("click", async () => {
+async function syncMercury() {
   const btn = $("#btn-sync");
+  if (btn.disabled) return;
   btn.disabled = true;
-  btn.textContent = "Syncing...";
+  showBanner("Syncing with Mercury...");
   try {
     const res = await api("/api/sync", { method: "POST" });
-    state.dashboard = res.dashboard;
-    render();
-    if (!res.sync.complete) return;
-    showBanner(
-      `Synced ${res.sync.accountsSynced} account(s) and ${res.sync.transactionsSynced} transaction(s) from Mercury.`,
-      "success",
-    );
+    await refreshAll();
+    if (res.sync.complete) {
+      showBanner(
+        `Synced ${res.sync.accountsSynced} account(s) and ${res.sync.transactionsSynced} transaction(s) from Mercury.`,
+        "success",
+      );
+    } else if (!state.dashboard.sync?.last_sync_error) {
+      showBanner("Mercury sync isn't finished yet. Sync again in a few minutes.");
+    }
   } catch (err) {
-    await refreshAll().catch(()=>{});
+    await refreshAll().catch(() => {});
     showBanner(err.message, "error");
   } finally {
     btn.disabled = false;
-    btn.textContent = "Sync Mercury";
   }
-});
+}
+$("#btn-sync").addEventListener("click", syncMercury);
 
 $("#btn-run-drips").addEventListener("click", async () => {
   try {
@@ -800,10 +794,10 @@ $("#btn-run-drips").addEventListener("click", async () => {
     await refreshAll();
     showBanner(
       res.entriesCreated > 0
-        ? `Ran ${res.entriesCreated} scheduled drip(s) totaling ${formatMoney(res.totalDrippedCents)}.`
+        ? `Ran ${res.entriesCreated} scheduled auto-fund(s) totaling ${formatMoney(res.totalDrippedCents)}.`
         : res.skippedCount > 0
-          ? `Skipped ${res.skippedCount} drip(s) due to insufficient Safe-to-Spend.`
-          : "No scheduled drips are due today.",
+          ? `Skipped ${res.skippedCount} auto-fund(s) due to insufficient Safe-to-Spend.`
+          : "Nothing is due today.",
       "success",
     );
   } catch (err) {
@@ -845,7 +839,6 @@ $("#envelope-form").addEventListener("submit", async (ev) => {
   const payload = {
     name: $("#env-name").value,
     account_role: $("#env-account-role").value || "primary_checking",
-    kind: $("#env-kind").value,
     color: $("#env-color").value,
     target_cents: targetVal ? dollarsToCents(targetVal) : null,
     target_date: $("#env-target-date").value || null,
@@ -865,7 +858,7 @@ $("#envelope-form").addEventListener("submit", async (ev) => {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      showBanner(`Created envelope ${payload.name}.`, "success");
+      showBanner(`Created ${payload.name}.`, "success");
     }
     $("#envelope-dialog").close();
     await refreshAll();
@@ -880,7 +873,8 @@ $("#btn-archive-envelope").addEventListener("click", async () => {
   try {
     await api(`/api/envelopes/${encodeURIComponent(id)}`, { method: "DELETE" });
     $("#envelope-dialog").close();
-    showBanner("Envelope archived and remaining funds returned to Safe-to-Spend.", "success");
+    window.location.hash = "goals";
+    showBanner("Goal archived and remaining funds returned to Safe-to-Spend.", "success");
     await refreshAll();
   } catch (err) {
     showBanner(err.message, "error");
@@ -960,7 +954,7 @@ $("#rule-form").addEventListener("submit", async (ev) => {
 });
 
 $("#activity-search").addEventListener("input", renderFilteredActivity);
-$("#activity-envelope-filter").addEventListener("change", renderFilteredActivity);
+$("#activity-goal-filter").addEventListener("change", renderFilteredActivity);
 
-document.body.dataset.tab = state.activeTab;
+showRoute();
 refreshAll().catch((err) => showBanner(err.message, "error"));
