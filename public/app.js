@@ -2,7 +2,7 @@ import { formatMoney, formatSignedMoney, dollarsToCents, formatShortDate, format
 import { activityQuery, isFiltered } from "./activity.js";
 import { api } from "./api.js";
 import { daysInMonth, dueDayIn, dueInMonth, leadingBlanks, localToday, nextDueDate, shiftMonth, toIso } from "./calendar.js";
-import { attentionItems, canAssign, goalTarget, groupGoals, isSavingGoal, needsGoal, newScheduleDefaults } from "./goals.js";
+import { attentionItems, canAssign, freshnessRemainingMs, goalTarget, groupGoals, isSavingGoal, needsGoal, newScheduleDefaults } from "./goals.js";
 
 const SAFE_TO_SPEND_ID = "safe_to_spend";
 const PROTECTED_GOALS_DEFAULT_ID = "protected_goals_default";
@@ -33,12 +33,35 @@ function showBanner(message, type = "info") {
   }
 }
 
+let refreshSequence = 0;
+let lastRendered = 0;
+let expiryTimer;
+
 async function refreshAll() {
+  const sequence = ++refreshSequence;
   const [dashboard, rulesRes] = await Promise.all([api("/api/dashboard"), api("/api/rules")]);
+  if (sequence < lastRendered) return;
+  lastRendered = sequence;
   state.dashboard = dashboard;
   state.rules = rulesRes.rules || [];
   render();
 }
+
+function resumeDashboard() {
+  // Timers may have been suspended. Hide expired amounts even if offline.
+  if (state.dashboard) {
+    renderBalance(state.dashboard);
+    renderAttention(state.dashboard);
+  }
+  refreshAll().catch((err) => showBanner(err.message, "error"));
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) resumeDashboard();
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) resumeDashboard();
+});
 
 /** Run a write, then reload. Returns false (after showing why) if it failed. */
 async function save(work) {
@@ -103,7 +126,18 @@ function render() {
 
 function renderBalance(d) {
   const sts = d.safe_to_spend;
-  const fresh = Boolean(d.sync?.fresh);
+  window.clearTimeout(expiryTimer);
+  const remaining = freshnessRemainingMs(d.sync);
+  const fresh = remaining > 0;
+  if (fresh) {
+    expiryTimer = window.setTimeout(() => {
+      renderBalance(state.dashboard);
+      renderAttention(state.dashboard);
+    }, remaining);
+  } else if (d.sync) {
+    d.sync.fresh = false;
+    sts.safe_to_spend_cents = null;
+  }
   $("#btn-run-drips").disabled = !fresh;
 
   const notice = syncNotice(d.sync, (d.accounts || []).length > 0);
@@ -115,6 +149,9 @@ function renderBalance(d) {
   if (notice) showBanner(notice.text, notice.type);
 
   const stsText = fresh ? formatMoney(sts.safe_to_spend_cents) : "Sync needed";
+  for (const option of document.querySelectorAll('#transfer-form option[value="safe_to_spend"]')) {
+    option.textContent = `Safe-to-Spend (${stsText})`;
+  }
   $("#sts-amount").textContent = stsText;
   $("#sts-amount").classList.toggle("is-negative", fresh && sts.safe_to_spend_cents < 0);
 
@@ -691,7 +728,7 @@ function openTransferModal(defaultFrom = SAFE_TO_SPEND_ID, defaultTo = "") {
 
   const options =
     `<optgroup label="Checking">` +
-    `<option value="${SAFE_TO_SPEND_ID}">Safe-to-Spend (${state.dashboard.sync.fresh ? formatMoney(state.dashboard.safe_to_spend.safe_to_spend_cents) : "Sync needed"})</option>` +
+    `<option value="${SAFE_TO_SPEND_ID}">Safe-to-Spend (${freshnessRemainingMs(state.dashboard.sync) ? formatMoney(state.dashboard.safe_to_spend.safe_to_spend_cents) : "Sync needed"})</option>` +
     checkingOpts +
     `</optgroup>` +
     `<optgroup label="Protected in Savings">` +
@@ -778,6 +815,8 @@ function updateTransferPreview() {
 }
 
 function openEnvelopeModal(goal) {
+  $("#envelope-form").dataset.requestId = crypto.randomUUID();
+  $('#envelope-form button[type="submit"]').disabled = false;
   $("#envelope-modal-title").textContent = goal ? `Edit ${goal.name}` : "New goal";
   $("#env-id").value = goal?.id || "";
   $("#env-account-role").value = goal?.account_role || "primary_checking";
@@ -997,6 +1036,10 @@ $("#transfer-form").addEventListener("submit", async (ev) => {
 
 $("#envelope-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  const form = ev.currentTarget;
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit.disabled) return;
+  const requestId = form.dataset.requestId;
   const id = $("#env-id").value;
   const targetVal = $("#env-target").value;
   const initialVal = $("#env-initial").value;
@@ -1012,6 +1055,7 @@ $("#envelope-form").addEventListener("submit", async (ev) => {
     payload.initial_amount_cents = dollarsToCents(initialVal);
   }
   let newGoalId = null;
+  submit.disabled = true;
   try {
     if (id) {
       await api(`/api/envelopes/${encodeURIComponent(id)}`, {
@@ -1022,16 +1066,23 @@ $("#envelope-form").addEventListener("submit", async (ev) => {
     } else {
       const created = await api("/api/envelopes", {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, request_id: requestId }),
       });
+      if (!created.id) throw new Error("Could not confirm goal creation. Retry Save.");
       newGoalId = created.id;
       showBanner(`Created ${payload.name}.`, "success");
     }
-    $("#envelope-dialog").close();
+    const dialog = $("#envelope-dialog");
+    const stillOpen = dialog.open && form.dataset.requestId === requestId;
+    if (stillOpen) dialog.close();
     await refreshAll();
-    if (newGoalId) openScheduleModal(getEnvelopeById(newGoalId), { justCreated: true });
+    if (newGoalId && stillOpen && form.dataset.requestId === requestId) {
+      openScheduleModal(getEnvelopeById(newGoalId), { justCreated: true });
+    }
   } catch (err) {
     showBanner(err.message, "error");
+  } finally {
+    if (form.dataset.requestId === requestId) submit.disabled = false;
   }
 });
 

@@ -1,6 +1,14 @@
 // Pure display logic: how goals are grouped and which things need attention.
 const RECENT_PURCHASE_DAYS = 14;
 
+/** The server can revoke freshness earlier. Never extend its 25-hour window. */
+export function freshnessRemainingMs(sync, now = Date.now()) {
+  if (!sync?.fresh) return 0;
+  const age = now - Date.parse(sync.last_full_sync_at);
+  // The server includes the exact cutoff millisecond.
+  return age >= 0 ? Math.max(0, 25 * 3_600_000 + 1 - age) : 0;
+}
+
 /** A Checking goal with a deadline is being saved toward; everything else is everyday money. */
 export function isSavingGoal(goal) {
   return Boolean(goal.target_date || goal.schedule?.target_date);

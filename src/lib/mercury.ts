@@ -61,7 +61,7 @@ export function createMercuryClient(token: string, baseUrl: string = DEFAULT_BAS
 
       for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
         const params = new URLSearchParams({ limit: String(limit) });
-        if (cursor) params.set("start", cursor);
+        if (cursor) params.set("start_after", cursor);
         const { data } = await requestJson<{
           transactions?: MercuryApiTransaction[];
           page?: MercuryPage;
@@ -97,7 +97,7 @@ export function createMercuryClient(token: string, baseUrl: string = DEFAULT_BAS
 
       for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
         const params = new URLSearchParams({ limit: String(limit) });
-        if (cursor) params.set("start", cursor);
+        if (cursor) params.set("start_after", cursor);
         const { data } = await requestJson<{
           events?: MercuryApiEvent[];
           page?: MercuryPage;

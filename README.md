@@ -50,15 +50,25 @@ Then run `npm run dev -- --ip 127.0.0.1` (keep the `--ip` part, so Tailscale is 
 - A **Mercury Bank** account with a **Read-Only** API token (Mercury Dashboard → **Settings → API** → create a Read-Only token; tokens begin with `secret-token:`)
 - To host it on Cloudflare: a **Cloudflare** account with a custom domain (Cloudflare's free tier covers Workers, D1, Cron Triggers, and Access for one or two people)
 
-## Local Quickstart
+### Which accounts does SimpleMercury use?
 
-Clone the repository and install dependencies:
+On the first sync, SimpleMercury uses the first active Checking account and the first active Savings account returned by Mercury. It remembers those choices on later syncs. Only the selected accounts supply the balances used for Safe-to-Spend and protected goals. If you have multiple accounts of either type, check the balances against Mercury before funding goals. The app has no account picker.
+
+## Install SimpleMercury
+
+For either hosting option, clone the repository and install dependencies once:
 
 ```bash
 git clone https://github.com/nmorton13/simple-mercury.git
 cd simple-mercury
 npm install
 ```
+
+Run the remaining commands from the `simple-mercury` directory. For Cloudflare hosting, skip straight to [Deploying to Cloudflare](#deploying-to-cloudflare).
+
+## Local Quickstart
+
+Start with [Install SimpleMercury](#install-simplemercury).
 
 Create a local `.dev.vars` file from the template (never commit `.dev.vars` or `.env`):
 
@@ -95,6 +105,8 @@ npm run dev
 Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu to pull your Checking and Savings accounts and recent transactions. The first sync can take several tries: keep choosing **Sync Mercury** until Safe-to-Spend appears.
 
 ## Deploying to Cloudflare
+
+Complete [Install SimpleMercury](#install-simplemercury) first. You can skip the local database and `.dev.vars` setup.
 
 `wrangler.jsonc` stays generic for local development and public Git sharing. Personal production identifiers (your remote D1 `database_id` and custom domain) belong in a gitignored `wrangler.prod.jsonc`.
 

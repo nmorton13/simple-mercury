@@ -128,6 +128,7 @@ async function handleApi(
         target_date?: string | null;
         due_day?: number | null;
         initial_amount_cents?: number;
+        request_id?: string;
       }>(request);
       const created = await createEnvelope(env.DB, body);
       return jsonResponse({ ok: true, id: created.id }, 201);

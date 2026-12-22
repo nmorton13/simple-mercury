@@ -1,7 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { attentionItems, canAssign, groupGoals, needsGoal, newScheduleDefaults } from "../public/goals.js";
+import { attentionItems, canAssign, freshnessRemainingMs, groupGoals, needsGoal, newScheduleDefaults } from "../public/goals.js";
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
+
+describe("Safe-to-Spend freshness", () => {
+  const sync = { fresh: true, last_full_sync_at: "2026-12-21T11:00:00Z" };
+  it("expires a cached dashboard just after 25 hours from sync", () => {
+    expect(freshnessRemainingMs(sync, NOW - 1000)).toBe(1001);
+    expect(freshnessRemainingMs(sync, NOW)).toBe(1);
+    expect(freshnessRemainingMs(sync, NOW + 1)).toBe(0);
+  });
+  it("never revives an invalid or server-rejected snapshot", () => {
+    expect(freshnessRemainingMs({ ...sync, fresh: false }, NOW)).toBe(0);
+    expect(freshnessRemainingMs({ fresh: true }, NOW)).toBe(0);
+    expect(freshnessRemainingMs(sync, NOW - 26 * 3600000)).toBe(0);
+  });
+});
+
 const txn = (over = {}) => ({
   id: "t",
   account_role: "primary_checking",

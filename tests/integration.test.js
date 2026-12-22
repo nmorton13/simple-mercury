@@ -11,7 +11,7 @@ import worker from "../src/index.ts";
 function database() {
   const sql = new DatabaseSync(":memory:");
   sql.exec("PRAGMA foreign_keys=ON");
-  for (const file of ["0001_initial", "0002_integrity", "0003_due_day"])
+  for (const file of ["0001_initial", "0002_integrity", "0003_due_day", "0004_envelope_requests"])
     sql.exec(readFileSync(`migrations/${file}.sql`, "utf8"));
   return {
     prepare(query) {
@@ -70,6 +70,16 @@ const account = {
   currentBalance: 100,
   availableBalance: 100,
 };
+const send = (db, method, path, body) =>
+  worker.fetch(
+    new Request(`http://localhost${path}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+    { DB: db, DEV_AUTH_BYPASS: "true" },
+  );
+
 async function fixture() {
   const db = database();
   const client = {
@@ -173,6 +183,24 @@ describe("Mercury reconciliation", () => {
     expect((await dashboard()).checking.available_balance_cents).toBe(10000);
     expect((await dashboard()).sync.fresh).toBe(false);
   });
+  it.each(["transactions", "events"])("continues %s with Mercury's forward cursor", async (key) => {
+    const client = createMercuryClient("synthetic");
+    const cursor = crypto.randomUUID();
+    const fetchPage = vi.fn()
+      .mockResolvedValueOnce(Response.json({ [key]: [{ id: cursor }], page: { nextPage: cursor } }))
+      .mockResolvedValueOnce(Response.json({ [key]: [{ id: "second" }], page: {} }));
+    vi.stubGlobal("fetch", fetchPage);
+    if (key === "events") {
+      const first = await client.getEvents({ maxPages: 1 });
+      const second = await client.getEvents({ startCursor: first.nextCursor });
+      expect(second.events).toEqual([{ id: "second" }]);
+    } else {
+      expect(await client.getTransactions()).toEqual([{ id: cursor }, { id: "second" }]);
+    }
+    const params = new URL(fetchPage.mock.calls[1][0]).searchParams;
+    expect(params.get("start_after")).toBe(cursor);
+    expect(params.has("start")).toBe(false);
+  });
   it("fails on missing or malformed collections", async () => {
     const client = createMercuryClient("synthetic");
     vi.stubGlobal(
@@ -215,6 +243,30 @@ describe("budget lifecycle", () => {
     expect(await budget.listMerchantRules(db)).toHaveLength(0);
     expect((await dashboard()).activity[0].envelope_id).toBe(id);
   });
+  it("funds to the edited goal amount and deadline without resetting the schedule", async () => {
+    const { db, id, dashboard } = await fixture();
+    const tomorrow = new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10);
+    await budget.upsertDripSchedule(db, {
+      envelope_id: id, cadence: "daily", mode: "target_date",
+      target_cents: 10000, target_date: tomorrow,
+    });
+    await budget.updateEnvelope(db, id, { target_cents: 5000 });
+    await budget.updateEnvelope(db, id, { target_date: today });
+    await expect(budget.updateEnvelope(db, id, { target_date: null })).rejects.toThrow(/auto-fund/i);
+    expect((await budget.runDueDripsInDb(db)).totalDrippedCents).toBe(3000);
+    expect((await dashboard()).envelopes[0]).toMatchObject({
+      balance_cents: 5000, target_date: today, schedule: { next_run_date: tomorrow },
+    });
+  });
+  it.each([null, 10000])("respects the fixed schedule cap setting (%s) on goal edits", async (cap) => {
+    const { db, id } = await fixture();
+    await budget.upsertDripSchedule(db, {
+      envelope_id: id, cadence: "daily", mode: "fixed_amount",
+      amount_cents: 4000, target_cents: cap,
+    });
+    await budget.updateEnvelope(db, id, { target_cents: 5000 });
+    expect((await budget.runDueDripsInDb(db)).totalDrippedCents).toBe(cap ? 3000 : 4000);
+  });
   it("does not replay earlier dates on edit and archives funded schedules", async () => {
     const { db, id, dashboard } = await fixture();
     const schedule = {
@@ -230,6 +282,31 @@ describe("budget lifecycle", () => {
     expect((await budget.runDueDripsInDb(db)).entriesCreated).toBe(0);
     await budget.deleteDripSchedule(db, saved.id);
     expect((await dashboard()).envelopes[0]).toMatchObject({ balance_cents: 2100, schedule: null });
+  });
+  it("replays funded goal creation once and rejects a changed amount or due day", async () => {
+    const { db, dashboard } = await fixture();
+    const goal = { name: "Water", due_day: 5, initial_amount_cents: 500, request_id: "water" };
+    const post = (body) => send(db, "POST", "/api/envelopes", body);
+    const created = await (await post(goal)).json();
+    expect(created.id).toBeTruthy();
+    expect(await (await post(goal)).json()).toEqual(created);
+    expect((await post({ ...goal, initial_amount_cents: 501 })).status).toBe(400);
+    expect((await post({ ...goal, due_day: 6 })).status).toBe(400);
+    expect((await dashboard()).envelopes.filter((e) => e.name === goal.name)).toMatchObject([
+      { id: created.id, balance_cents: 500 },
+    ]);
+  });
+  it("rolls back the goal and initial funding if recording the request fails", async () => {
+    const db = database();
+    db.prepare(
+      "CREATE TRIGGER test_abort BEFORE INSERT ON envelope_requests BEGIN SELECT RAISE(ABORT, 'test failure'); END",
+    ).run();
+    const goal = { name: "Water", initial_amount_cents: 500, request_id: "water" };
+    await expect(budget.createEnvelope(db, goal)).rejects.toThrow("test failure");
+    expect(db.prepare("SELECT id FROM envelopes").first()).toBeNull();
+    expect(db.prepare("SELECT id FROM ledger_entries").first()).toBeNull();
+    db.prepare("DROP TRIGGER test_abort").run();
+    expect((await budget.createEnvelope(db, goal)).id).toBeTruthy();
   });
   it("deduplicates a retried transfer and rejects stale financial writes", async () => {
     const { db, id, dashboard } = await fixture();
@@ -431,15 +508,6 @@ it("rejects impossible and out-of-range dates in the schedule service", async ()
 });
 
 describe("monthly due day", () => {
-  const send = (db, method, path, body) =>
-    worker.fetch(
-      new Request(`http://localhost${path}`, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }),
-      { DB: db, DEV_AUTH_BYPASS: "true" },
-    );
   const dueDay = async (db, id) =>
     (await budget.getDashboardData(db)).envelopes.find((e) => e.id === id).due_day;
 

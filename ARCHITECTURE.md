@@ -42,7 +42,7 @@ flowchart LR
 ### Write Paths
 - `POST /api/sync` & Cron sync — Pulls Mercury accounts, incremental `/events` cursor, and hydrates new/changed transactions; applies deterministic merchant rules to unassigned transactions.
 - `POST /webhooks/mercury` — Acknowledges Mercury's empty unsigned reachability verification ping (`0` bytes, no signature) with `200` without touching D1 or Mercury; for all event payloads, verifies the HMAC-SHA256 signature + 5-minute replay window, hydrates the referenced transaction, and commits balances, transactions, and event receipt atomically via the shared reconciler.
-- `POST /api/envelopes`, `PATCH /api/envelopes/:id`, `DELETE /api/envelopes/:id` — Creates, edits, or archives virtual envelopes.
+- `POST /api/envelopes`, `PATCH /api/envelopes/:id`, `DELETE /api/envelopes/:id` — Creates, edits, or archives virtual envelopes. The browser sends one `request_id` per new-goal dialog. Replaying the same creation request returns the original goal ID and applies initial funding only once.
 - `POST /api/transfers` — Writes paired atomic `ledger_entries` (Safe-to-Spend ↔ Envelope or Envelope ↔ Envelope).
 - `PATCH /api/transactions/:id/envelope` — Sets `assignment_source = 'manual'` and optionally upserts a `merchant_rules` entry.
 - `POST /api/rules`, `DELETE /api/rules/:id` — Creates or deletes merchant matching rules.

@@ -266,9 +266,33 @@ async function prepareEnvelope(db: D1Database, input: EnvelopeInput) {
   return { id, stmts };
 }
 
-export async function createEnvelope(db: D1Database, input: EnvelopeInput) {
+export async function createEnvelope(db: D1Database, input: EnvelopeInput & { request_id?: string }) {
   const revision = await readRevision(db);
+  const payload = JSON.stringify([
+    input.name.trim(),
+    input.account_role,
+    input.kind,
+    input.color,
+    input.target_cents,
+    input.target_date,
+    input.due_day,
+    input.initial_amount_cents,
+  ]);
+  if (input.request_id) {
+    const prior = await db
+      .prepare("SELECT payload,envelope_id FROM envelope_requests WHERE request_id=?")
+      .bind(input.request_id)
+      .first<{ payload: string; envelope_id: string }>();
+    if (prior) {
+      if (prior.payload !== payload) throw new InputError("Envelope request already used.");
+      return { id: prior.envelope_id };
+    }
+  }
   const { id, stmts } = await prepareEnvelope(db, input);
+  if (input.request_id)
+    stmts.push(
+      db.prepare("INSERT INTO envelope_requests VALUES (?,?,?)").bind(input.request_id, payload, id),
+    );
   await commit(db, revision, stmts);
   return { id };
 }
@@ -293,7 +317,9 @@ export async function updateEnvelope(
   if (!existing) return false;
 
   const nowIso = new Date().toISOString();
-  await commit(db, revision, [
+  const target = input.target_cents !== undefined ? input.target_cents : existing.target_cents;
+  const deadline = input.target_date !== undefined ? input.target_date : existing.target_date;
+  const writes = [
     db
       .prepare(
         `UPDATE envelopes
@@ -304,14 +330,32 @@ export async function updateEnvelope(
         input.name?.trim() || existing.name,
         existing.account_role === "protected_savings" ? "goal" : (input.kind ?? existing.kind),
         input.color?.trim() || existing.color,
-        input.target_cents !== undefined ? input.target_cents : existing.target_cents,
-        input.target_date !== undefined ? input.target_date : existing.target_date,
+        target,
+        deadline,
         input.due_day !== undefined ? input.due_day : existing.due_day,
         nowIso,
         id,
       ),
-  ]);
-
+  ];
+  if (input.target_cents !== undefined || input.target_date !== undefined) {
+    const schedule = await db
+      .prepare("SELECT * FROM drip_schedules WHERE envelope_id = ? AND archived_at IS NULL")
+      .bind(id)
+      .first<DripScheduleRow>();
+    // A fixed schedule only follows the goal amount when its cap is enabled.
+    const byDate = schedule?.mode === "target_date";
+    if (schedule && (byDate || (schedule.stop_at_target === 1 && schedule.target_cents !== null))) {
+      if (target === null || (byDate && deadline === null)) {
+        throw new InputError("Change or remove auto-funding before clearing its required target.");
+      }
+      writes.push(
+        db
+          .prepare("UPDATE drip_schedules SET target_cents=?, target_date=?, updated_at=? WHERE id=?")
+          .bind(target, byDate ? deadline : schedule.target_date, nowIso, schedule.id),
+      );
+    }
+  }
+  await commit(db, revision, writes);
   return true;
 }
 
