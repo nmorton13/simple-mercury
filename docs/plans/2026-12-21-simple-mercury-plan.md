@@ -14,7 +14,7 @@ Build a personal, single-owner **Simple Bank–style envelope budgeting web app*
   - Primary Mercury Checking (`kind: checking`, `role: primary_checking`) → drives **Safe-to-Spend**, **Expenses**, and **Goals**.
   - Mercury Savings (`kind: savings`, `role: protected_savings`) → separate **Protected Goals** pocket outside Safe-to-Spend.
 - **Per-milestone discipline:** Run both `complex-project-workflow` and `readme-cold-read` at the end of every milestone.
-- **Open blockers:** None. Milestones 1–3 are implemented and verified locally; Milestone 4 awaits production deploy approval.
+- **Open blockers:** None. Milestones 1–4 are deployed behind Cloudflare Access; only registering the optional Mercury webhook signing secret remains in Mercury's dashboard.
 
 ---
 
@@ -269,13 +269,14 @@ CREATE INDEX idx_schedules_due ON drip_schedules(active, next_run_date);
 - [x] Unit tests for month-end dates, 183-day exact target-date simulation, rule precedence, and RS256 Access JWT + HMAC verification.
 - [x] Run `complex-project-workflow` and `readme-cold-read` checks.
 
-### Milestone 4: Cloudflare Access, Mercury Webhooks & Production Deploy
+### Milestone 4: Cloudflare Access, Mercury Webhooks & Production Deploy (Deployed)
 **Goal:** Hardened single-owner production deployment on Cloudflare with instant webhook updates.
 - [x] Implement `src/lib/auth.ts`: verify `Cf-Access-Jwt-Assertion` against `https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` (cached JWKS via Web Crypto) and check `aud` + allowed email; fail closed whenever Access env vars are configured.
 - [x] Implement `POST /webhooks/mercury`: verify Mercury's HMAC-SHA256 signature with constant-time comparison (`crypto.subtle.verify`), pass the verified event into `applyMercuryEvent()`, and return `200`.
-- [ ] Create remote D1 database, run `wrangler d1 migrations apply --remote`, and set Worker secrets (`MERCURY_API_TOKEN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `OWNER_EMAIL`, and `MERCURY_WEBHOOK_SECRET`).
-- [ ] Deploy via `wrangler deploy`, configure Cloudflare Access application (owner email OTP on UI + `/api/*`; bypass rule for `/webhooks/mercury` and `/health`), and register the Mercury webhook endpoint.
-- [ ] Run `complex-project-workflow` Pre-Ship Checklist and `readme-cold-read` final pass (verifying both unauthorized refusal and authorized owner access on live deployment).
+- [x] Create remote D1 database, run `wrangler d1 migrations apply --remote`, and set Worker secrets (`MERCURY_API_TOKEN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `OWNER_EMAIL`) via gitignored `wrangler.prod.jsonc`.
+- [x] Deploy via `wrangler deploy` with `workers_dev: false` on custom domain and configure Cloudflare Access applications (owner email OTP on `/` + `/api/*`; bypass for `/webhooks/mercury` and `/health`).
+- [ ] Register Mercury webhook endpoint in Mercury Dashboard and set `MERCURY_WEBHOOK_SECRET` (optional for real-time push; daily Cron + on-demand Sync already active).
+- [x] Run `complex-project-workflow` Pre-Ship Checklist and `readme-cold-read` final pass (verified live unauthenticated `302` Access redirect on `/` & `/api/dashboard`, `200` on `/health`, and `401` HMAC refusal on `/webhooks/mercury`).
 
 ---
 

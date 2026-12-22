@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "simple-mercury",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-15",
+  "workers_dev": false,
+  // Custom domain on your Cloudflare zone (required for Cloudflare Access):
+  "routes": [
+    {
+      "pattern": "budget.example.com",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "simple-mercury-db",
+      "database_id": "REPLACE_WITH_YOUR_REMOTE_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 12 * * *"]
+  },
+  "vars": {
+    "MERCURY_API_BASE": "https://api.mercury.com/api/v1"
+  }
+  // Optional custom domain (uncomment and set your Cloudflare zone domain):
+  // "routes": [
+  //   { "pattern": "budget.example.com", "custom_domain": true }
+  // ]
+}

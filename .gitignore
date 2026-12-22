@@ -1,5 +1,6 @@
 .env
 .dev.vars
+wrangler.prod.jsonc
 .wrangler/
 node_modules/
 dist/

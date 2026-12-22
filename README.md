@@ -1,13 +1,14 @@
 # SimpleMercury
 
-SimpleMercury is a single-owner, Simple Bank–inspired envelope budgeting web app that runs on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access** and reads balances and transactions from the **Mercury Bank API**. Virtual envelopes, drag-and-drop allocations, and automated daily or per-paycheck goal drips live in D1; the app is strictly read-only against Mercury and never initiates bank transfers.
+SimpleMercury is a single-owner, Simple Bank–inspired envelope budgeting web app running on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access** and backed by read-only **Mercury Bank** data. Virtual envelopes, drag-and-drop allocations, and automated daily or per-paycheck goal drips live in D1; the app never initiates real bank transfers on Mercury.
 
 ## Features
-- **Safe-to-Spend:** Computed from your Mercury Checking available balance minus positive envelope reserves (`Checking Available - SUM(MAX(0, envelope_balance))`). Pending card swipes count immediately; uncleared incoming deposits appear separately as pending until settled.
-- **Protected Goals:** Mercury Savings is displayed in its own isolated pocket outside Checking Safe-to-Spend and everyday envelopes.
-- **Drag-and-Drop Envelopes:** Drag from Safe-to-Spend onto any envelope (or between envelopes) to open the transfer prompt and record an atomic integer-cent ledger entry.
-- **Automated Goal Drips:** Fund an envelope by target amount and date (e.g., `$500` in 6 months) or a fixed amount on a daily, weekly, biweekly, semi-monthly (1st and 15th), or monthly schedule. Runs idempotently via Cloudflare Worker Cron (`0 12 * * *` UTC) or on demand.
-- **Activity Feed & Merchant Rules:** Assign any Checking transaction to an envelope and click **Remember** to auto-match future transactions from that merchant. Manual assignments are never overwritten by sync.
+- **Safe-to-Spend:** Calculated from Mercury Checking available balance minus positive envelope reserves (`Checking Available - SUM(MAX(0, envelope_balance))`). Pending card swipes count immediately; pending incoming deposits appear separately until settled.
+- **Protected Goals:** Mercury Savings stays isolated in its own section outside Checking Safe-to-Spend and everyday envelopes.
+- **Drag-and-Drop Envelopes:** Drag from Safe-to-Spend onto any envelope (or between envelopes) on desktop, or tap **Fund** / **Move money** on mobile, to record an atomic integer-cent virtual transfer.
+- **Mobile App Experience (PWA):** Includes a mobile bottom navigation bar, bottom-sheet modals, safe-area support, and a web manifest so you can add it to your iPhone or Android Home Screen as a standalone app.
+- **Automated Goal Drips:** Fund envelopes by target amount and date (e.g., `$500` in 6 months) or a fixed amount on a daily, weekly, biweekly, semi-monthly (1st and 15th), or monthly cadence via Cloudflare Worker Cron (`0 12 * * *` UTC) or on demand.
+- **Activity Feed & Merchant Rules:** Assign Checking transactions to envelopes and click **Remember** so future purchases from that merchant match automatically. Manual assignments are never overwritten by sync.
 - **Unified Event Pipeline:** Pull-based `GET /events` sync and push-based `POST /webhooks/mercury` (HMAC-SHA256 verified) feed the same idempotent event handler.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for invariants, data-flow diagrams, and the full trust-boundary surface map.
@@ -15,11 +16,11 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for invariants, data-flow diagrams, and t
 ## Prerequisites
 - **Node.js 20+** and `npm`
 - A **Mercury Bank** account with a **Read-Only** API token (Mercury Dashboard → **Settings → API** → create a Read-Only token; tokens begin with `secret-token:`)
-- A **Cloudflare** account (free tier supports Workers, D1, Cron Triggers, and Cloudflare Access for single-owner use) for Milestone 4 deployment
+- A **Cloudflare** account with a custom domain zone if you want to deploy behind Cloudflare Access (Cloudflare's free tier covers Workers, D1, Cron Triggers, and single-owner Access)
 
 ## Local Quickstart
 
-Clone the repository and enter the directory:
+Clone the repository and install dependencies:
 
 ```bash
 git clone <your-repo-url> simple-mercury
@@ -27,27 +28,27 @@ cd simple-mercury
 npm install
 ```
 
-Create a local `.dev.vars` file from the template and paste your read-only Mercury token (never commit `.dev.vars` or `.env`):
+Create a local `.dev.vars` file from the template (never commit `.dev.vars` or `.env`):
 
 ```bash
 cp .dev.vars.example .dev.vars
 ```
 
-Edit `.dev.vars` so it contains:
+Edit `.dev.vars` and add your read-only Mercury token:
 
 ```dotenv
 MERCURY_API_TOKEN=secret-token:mercury_production_your_token_here
 DEV_AUTH_BYPASS=true
 ```
 
-Generate Worker binding types and apply the local D1 SQLite migration:
+Generate Worker types and apply the local D1 migration:
 
 ```bash
 npm run types
 npm run db:migrate:local
 ```
 
-Verify the typecheck and unit test suite:
+Run typecheck and unit tests:
 
 ```bash
 npm run typecheck
@@ -60,9 +61,11 @@ Start the local Worker (defaults to `http://localhost:8787`):
 npm run dev
 ```
 
-Open `http://localhost:8787` in your browser and click **Sync Mercury** in the top bar to pull your Checking and Savings accounts and recent transactions.
+Open `http://localhost:8787` and click **Sync Mercury** to pull your Checking and Savings accounts and recent transactions.
 
 ## Deploying to Cloudflare
+
+`wrangler.jsonc` stays generic for local development and public Git sharing. Personal production identifiers (your remote D1 `database_id` and custom domain) belong in a gitignored `wrangler.prod.jsonc`.
 
 1. Authenticate Wrangler with your Cloudflare account:
 
@@ -70,40 +73,45 @@ Open `http://localhost:8787` in your browser and click **Sync Mercury** in the t
    npx wrangler login
    ```
 
-2. Create the remote D1 database (the database name `simple-mercury-db` must match `wrangler.jsonc`), copy the returned `database_id` into `wrangler.jsonc`, and apply migrations:
+2. Copy the production config template:
+
+   ```bash
+   cp wrangler.prod.example.jsonc wrangler.prod.jsonc
+   ```
+
+3. Create the remote D1 database, copy its `database_id` and your custom domain (e.g., `budget.example.com`) into `wrangler.prod.jsonc`, and apply remote migrations:
 
    ```bash
    npx wrangler d1 create simple-mercury-db
    npm run db:migrate:remote
    ```
 
-3. Set production Worker secrets (do **not** set `DEV_AUTH_BYPASS` in production; authentication fails closed whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is configured):
+   Keep `"workers_dev": false` in `wrangler.prod.jsonc` so all traffic goes strictly through your Access-protected custom domain.
 
-   ```bash
-   npx wrangler secret put MERCURY_API_TOKEN
-   npx wrangler secret put ACCESS_TEAM_DOMAIN
-   npx wrangler secret put ACCESS_AUD
-   npx wrangler secret put OWNER_EMAIL
-   ```
+4. Create two **Cloudflare Access** self-hosted applications (Zero Trust → Access → Applications):
+   - **Main app (`budget.example.com`):** Allow policy restricted to your email (one-time code sign-in). Note the generated **Application Audience (AUD) Tag**.
+   - **Bypass app (`budget.example.com/health` and `budget.example.com/webhooks/mercury`):** Bypass policy for `Everyone` so health checks and HMAC-signed Mercury webhooks reach the Worker.
 
-4. Deploy the Worker:
+5. Deploy the Worker and set production secrets (do **not** set `DEV_AUTH_BYPASS` in production; authentication fails closed whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is configured):
 
    ```bash
    npm run deploy
+   npx wrangler secret put MERCURY_API_TOKEN -c wrangler.prod.jsonc
+   npx wrangler secret put ACCESS_TEAM_DOMAIN -c wrangler.prod.jsonc
+   npx wrangler secret put ACCESS_AUD -c wrangler.prod.jsonc
+   npx wrangler secret put OWNER_EMAIL -c wrangler.prod.jsonc
    ```
 
-5. Configure **Cloudflare Access** (Zero Trust → Access → Applications):
-   - Protect your deployed Worker domain (`/` and `/api/*`) with an email one-time code policy restricted to `OWNER_EMAIL`.
-   - Add **Bypass** policies for `/health` and `/webhooks/mercury` (the Worker verifies Mercury's HMAC-SHA256 signature directly on `/webhooks/mercury`).
-
-6. Register your **Mercury Webhook** (Mercury Dashboard → Settings → Webhooks):
-   - Destination URL: `https://<your-worker-domain>/webhooks/mercury`
+6. Register your **Mercury Webhook** (Mercury Dashboard → **Settings → Webhooks**):
+   - Destination URL: `https://<your-custom-domain>/webhooks/mercury`
    - Recommended event types: `transaction.created`, `transaction.updated`, `checkingAccount.balance.updated`, `savingsAccount.balance.updated`
-   - Copy the signing secret (Mercury displays it once) and store it as a Worker secret:
+   - Copy the signing secret (Mercury displays it once) and store it in Cloudflare:
 
    ```bash
-   npx wrangler secret put MERCURY_WEBHOOK_SECRET
+   npx wrangler secret put MERCURY_WEBHOOK_SECRET -c wrangler.prod.jsonc
    ```
+
+7. Open `https://<your-custom-domain>`, sign in with your Cloudflare Access email code, click **Sync Mercury**, and optionally tap **Add to Home Screen** on your phone.
 
 ## License
 

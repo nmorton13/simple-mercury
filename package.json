@@ -5,12 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "wrangler deploy -c wrangler.prod.jsonc",
     "types": "wrangler types",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:migrate:local": "wrangler d1 migrations apply simple-mercury-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply simple-mercury-db --remote"
+    "db:migrate:remote": "wrangler d1 migrations apply simple-mercury-db --remote -c wrangler.prod.jsonc"
   },
   "dependencies": {},
   "devDependencies": {
