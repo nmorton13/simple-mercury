@@ -33,7 +33,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the balances are calculated, how 
 There's no SimpleMercury service to sign up for. You run your own copy, and your budget stays in your own database.
 
 - **On Cloudflare:** works on your phone and for two people, and syncs every day. See [Deploying to Cloudflare](#deploying-to-cloudflare).
-- **On a computer you own:** start with the [Local Quickstart](#local-quickstart). **Syncing is manual here:** the app doesn't sync or auto-fund by itself, so use **Sync Mercury** and **Run auto-funding now** in the **⋯** menu. Your budget lives in the `.wrangler` folder, so back it up.
+- **On a computer you own:** start with the [Local Quickstart](#local-quickstart). **Syncing is manual here:** the app doesn't sync or auto-fund by itself, so use **Sync Mercury** and **Run auto-funding now** in the **⋯** menu. [Back up your local budget](#backups-and-recovery) regularly.
 
 To reach a home copy from your phone, it works with **Tailscale Serve**, including people you've invited to your tailnet. In `.dev.vars`, remove `DEV_AUTH_BYPASS` and add:
 
@@ -164,6 +164,29 @@ Complete [Install SimpleMercury](#install-simplemercury) first. You can skip the
 ## Getting updates
 
 Run `git pull`, `npm install`, `npm run db:migrate:remote`, then `npm run deploy`. For a home copy, use `npm run db:migrate:local` and restart the app instead of the last two.
+
+## Backups and recovery
+
+Mercury can supply bank transactions again, but only your SimpleMercury database holds your goals, virtual transfers, purchase assignments, merchant rules, and auto-funding schedules. Keep backups on encrypted storage outside the repository. They contain private financial data. Store your configuration and secrets separately.
+
+### Cloudflare
+
+[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) automatically keeps 7 days of history on Workers Free and 30 days on Workers Paid. To undo an accidental change, open `simple-mercury-db` in the Cloudflare dashboard and use **Time Travel** to choose a time just before the change. **Restoring rewinds the entire budget**, including other people's edits. Export the current database first and keep the undo bookmark Cloudflare provides.
+
+For an independent copy, run this from the project directory in Bash or Zsh. Choose a quiet time because [D1 blocks other database requests during an export](https://developers.cloudflare.com/d1/cli-commands/).
+
+```bash
+npx wrangler d1 export simple-mercury-db --remote -c wrangler.prod.jsonc \
+  --output="$HOME/simple-mercury-$(date -u +%Y%m%dT%H%M%SZ).sql"
+```
+
+The file is plain SQL. To check that you can recover it, [import the SQL into a new, empty D1 database](https://developers.cloudflare.com/d1/best-practices/import-export-data/) and verify your goals and ledger there before switching the app to that database.
+
+### Home hosting
+
+Stop the app with Ctrl+C, then copy the entire `.wrangler/state/` directory to your backup location. You may need to show hidden files to see `.wrangler`. Once the copy finishes, restart with your usual command. For Tailscale Serve, keep using `npm run dev -- --ip 127.0.0.1`.
+
+To restore, stop the app, move the current `.wrangler/state/` aside, and put the saved directory back at `.wrangler/state/`. Run `npm run db:migrate:local` to apply any newer migrations, then restart. Check your goals and balances before running auto-funding.
 
 ## When the app says "Sync needed"
 
