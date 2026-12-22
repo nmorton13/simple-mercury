@@ -396,11 +396,11 @@ describe("Auth and Mercury webhook HMAC verification", () => {
     const env = {
       ACCESS_TEAM_DOMAIN: "testteam.cloudflareaccess.com",
       ACCESS_AUD: "aud-simple-mercury",
-      OWNER_EMAIL: "owner@example.com",
+      OWNER_EMAIL: "owner@example.com, partner@example.com",
     };
     const futureExp = Math.floor(Date.now() / 1000) + 3600;
 
-    // Authorized control caller
+    // Authorized control caller (primary owner)
     const goodJwt = await signJwt({
       aud: ["aud-simple-mercury"],
       email: "Owner@Example.com",
@@ -415,6 +415,21 @@ describe("Auth and Mercury webhook HMAC verification", () => {
     expect(okRes.ok).toBe(true);
     expect(okRes.mode).toBe("cloudflare_access");
     expect(okRes.email).toBe("owner@example.com");
+
+    // Second allowed household email
+    const partnerJwt = await signJwt({
+      aud: ["aud-simple-mercury"],
+      email: "partner@example.com",
+      exp: futureExp,
+    });
+    const partnerRes = await authorizeRequest(
+      new Request("https://budget.example.com/api/dashboard", {
+        headers: { "Cf-Access-Jwt-Assertion": partnerJwt },
+      }),
+      env,
+    );
+    expect(partnerRes.ok).toBe(true);
+    expect(partnerRes.email).toBe("partner@example.com");
 
     // Wrong email -> 403
     const wrongEmailJwt = await signJwt({

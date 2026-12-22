@@ -3,6 +3,7 @@ export interface AuthEnv {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   OWNER_EMAIL?: string;
+  ALLOWED_EMAILS?: string;
 }
 
 export interface AuthResult {
@@ -148,9 +149,15 @@ export async function authorizeRequest(
       return { ok: false, status: 401, error: "Unauthorized" };
     }
 
-    const ownerEmail = env.OWNER_EMAIL?.trim().toLowerCase();
+    const allowedRaw = [env.OWNER_EMAIL, env.ALLOWED_EMAILS].filter(Boolean).join(",");
+    const allowedEmails = new Set(
+      allowedRaw
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean),
+    );
     const tokenEmail = payload.email?.trim().toLowerCase();
-    if (ownerEmail && tokenEmail !== ownerEmail) {
+    if (allowedEmails.size > 0 && (!tokenEmail || !allowedEmails.has(tokenEmail))) {
       return { ok: false, status: 403, error: "Forbidden" };
     }
 

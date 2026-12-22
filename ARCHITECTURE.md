@@ -15,7 +15,7 @@ SimpleMercury is a single-owner, Simple Bank–inspired envelope budgeting app r
 5. **Manual Assignment Wins:** Auto-matching merchant rules only assign transactions where `assignment_source IS NULL`. A user's manual envelope assignment (`assignment_source = 'manual'`) is never overwritten by sync or rules.
 6. **Idempotent Sync & Drips:** Events deduplicate by `mercury_events.id`; scheduled drips deduplicate by `UNIQUE(schedule_id, run_key)`. Re-running sync, webhooks, or cron is always safe.
 7. **Zero Network I/O in DB Transactions:** Mercury HTTP calls complete before atomic D1 batch writes begin.
-8. **Fail-Closed Auth & Verified Webhooks:** Production Access JWT verification fails closed on UI and `/api/*`. Local dev bypass requires explicit `DEV_AUTH_BYPASS=true` with no Access config set. `/webhooks/mercury` rejects requests failing Web Crypto HMAC-SHA256 verification.
+8. **Fail-Closed Auth, Disabled `workers.dev`, & Verified Webhooks:** Production Access JWT verification fails closed on UI and `/api/*` and checks `OWNER_EMAIL`/`ALLOWED_EMAILS` (supports comma-separated household emails). Production config sets `workers_dev: false` and `preview_urls: false` so traffic enters strictly through the Access-protected custom domain. Local dev bypass requires explicit `DEV_AUTH_BYPASS=true` with no Access config set. `/webhooks/mercury` rejects requests failing Web Crypto HMAC-SHA256 verification. All responses carry strict security headers (`CSP`, `HSTS`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`).
 
 ## Data Flow
 

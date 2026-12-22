@@ -86,13 +86,13 @@ Open `http://localhost:8787` and click **Sync Mercury** to pull your Checking an
    npm run db:migrate:remote
    ```
 
-   Keep `"workers_dev": false` in `wrangler.prod.jsonc` so all traffic goes strictly through your Access-protected custom domain.
+   Keep `"workers_dev": false` and `"preview_urls": false` in `wrangler.prod.jsonc` so all traffic goes strictly through your Access-protected custom domain with no `*.workers.dev` exposure.
 
 4. Create two **Cloudflare Access** self-hosted applications (Zero Trust → Access → Applications):
-   - **Main app (`budget.example.com`):** Allow policy restricted to your email (one-time code sign-in). Note the generated **Application Audience (AUD) Tag**.
+   - **Main app (`budget.example.com`):** Allow policy restricted to your email(s) (one-time code sign-in). Note the generated **Application Audience (AUD) Tag**.
    - **Bypass app (`budget.example.com/health` and `budget.example.com/webhooks/mercury`):** Bypass policy for `Everyone` so health checks and HMAC-signed Mercury webhooks reach the Worker.
 
-5. Deploy the Worker and set production secrets (do **not** set `DEV_AUTH_BYPASS` in production; authentication fails closed whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is configured):
+5. Deploy the Worker and set production secrets (do **not** set `DEV_AUTH_BYPASS` in production; authentication fails closed whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is configured; `OWNER_EMAIL` or `ALLOWED_EMAILS` accepts a single email or a comma-separated list):
 
    ```bash
    npm run deploy

@@ -8,6 +8,8 @@ DEV_AUTH_BYPASS=true
 # ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
 # ACCESS_AUD=your-access-application-aud
 # OWNER_EMAIL=you@example.com
+# Optional comma-separated list of additional allowed emails (or pass comma-separated in OWNER_EMAIL):
+# ALLOWED_EMAILS=you@example.com,partner@example.com
 
 # Production Mercury webhook signing secret (Milestone 4)
 # MERCURY_WEBHOOK_SECRET=whsec_replace_me
