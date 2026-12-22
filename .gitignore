@@ -1,7 +1,15 @@
+# Secrets and personal config (the example templates stay tracked)
 .env
+.env.*
 .dev.vars
+.dev.vars.*
+!.dev.vars.example
 wrangler.prod.jsonc
+
+# Local state and builds
 .wrangler/
 node_modules/
 dist/
+coverage/
+*.log
 .DS_Store
