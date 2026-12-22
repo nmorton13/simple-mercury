@@ -87,10 +87,9 @@ button, input, select {
 }
 
 .brand-mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: var(--accent);
+  width: 24px;
+  height: 24px;
+  background: url("/icon.svg") center / contain no-repeat;
 }
 
 .page-title {

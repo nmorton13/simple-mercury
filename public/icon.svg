@@ -1,5 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#0d7a6f" />
-  <rect x="24" y="34" width="80" height="60" rx="12" fill="none" stroke="#ffffff" stroke-width="8" />
-  <path d="M28 42l36 26 36-26" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Bank">
+  <rect width="512" height="512" rx="112" fill="#0d7a6f" />
+  <g fill="#fff">
+    <path d="M256 96 L416 188 V220 H96 V188 Z" stroke="#fff" stroke-width="12" stroke-linejoin="round" />
+    <rect x="126" y="244" width="52" height="104" />
+    <rect x="230" y="244" width="52" height="104" />
+    <rect x="334" y="244" width="52" height="104" />
+    <rect x="96" y="368" width="320" height="44" rx="8" />
+  </g>
 </svg>
