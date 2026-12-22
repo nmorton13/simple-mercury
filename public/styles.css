@@ -451,6 +451,11 @@ button, input, select {
   color: var(--text-muted);
 }
 
+.goal-setup {
+  color: var(--accent);
+  font-weight: 500;
+}
+
 .progress-track {
   grid-column: 1 / -1;
   display: block;

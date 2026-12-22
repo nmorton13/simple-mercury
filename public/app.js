@@ -1,6 +1,6 @@
 import { formatMoney, formatSignedMoney, dollarsToCents, formatShortDate, formatSyncTime, escapeHtml } from "./format.js";
 import { api } from "./api.js";
-import { attentionItems, canAssign, goalTarget, groupGoals, isSavingGoal, needsGoal } from "./goals.js";
+import { attentionItems, canAssign, goalTarget, groupGoals, isSavingGoal, needsGoal, newScheduleDefaults } from "./goals.js";
 
 const SAFE_TO_SPEND_ID = "safe_to_spend";
 const PROTECTED_GOALS_DEFAULT_ID = "protected_goals_default";
@@ -208,8 +208,12 @@ function goalDetailText(goal) {
   }
   if (goal.balance_cents < 0) return "Over. Cover it from Safe-to-Spend.";
   if (goal.schedule) return scheduleText(goal.schedule);
-  if (target.cents) return `of ${formatMoney(target.cents)}`;
-  return "No auto-fund";
+  return "";
+}
+
+function goalDetail(goal) {
+  const text = goalDetailText(goal);
+  return text ? escapeHtml(text) : `<span class="goal-setup">Set up auto-fund</span>`;
 }
 
 function progressBar(goal) {
@@ -223,7 +227,7 @@ function goalCard(goal) {
     <a class="goal-card" href="#goal-${escapeHtml(goal.id)}" draggable="true" data-goal-id="${escapeHtml(goal.id)}">
       <span class="goal-name">${escapeHtml(goal.name)}</span>
       <span class="goal-balance ${goal.balance_cents < 0 ? "is-negative" : ""}">${formatMoney(goal.balance_cents)}</span>
-      <span class="goal-detail">${escapeHtml(goalDetailText(goal))}</span>
+      <span class="goal-detail">${goalDetail(goal)}</span>
       ${progressBar(goal)}
     </a>`;
 }
@@ -638,45 +642,50 @@ function openEnvelopeModal(goal) {
   $("#env-name").focus();
 }
 
-function openScheduleModal(envelope) {
-  if (!envelope) return;
-  const sched = envelope.schedule;
+/** justCreated: opened straight after creating the goal, so declining reads as "Not now". */
+function openScheduleModal(goal, { justCreated = false } = {}) {
+  if (!goal) return;
+  const sched = goal.schedule;
+  const start = sched || newScheduleDefaults(goal);
+  const dollars = (cents) => (cents ? (cents / 100).toFixed(2) : "");
   const today = state.dashboard?.today || new Date().toISOString().slice(0, 10);
 
-  $("#schedule-modal-title").textContent = `Auto-fund ${envelope.name}`;
-  $("#sched-envelope-id").value = envelope.id;
+  $("#schedule-modal-title").textContent = `Auto-fund ${goal.name}`;
+  $("#sched-envelope-id").value = goal.id;
   $("#sched-id").value = sched?.id || "";
-  $("#sched-mode").value = sched?.mode || "target_date";
-  $("#sched-cadence").value = sched?.cadence || "daily";
-  $("#sched-target-amount").value =
-    sched?.target_cents
-      ? (sched.target_cents / 100).toFixed(2)
-      : envelope.target_cents
-        ? (envelope.target_cents / 100).toFixed(2)
-        : "500.00";
-  $("#sched-target-date").value = sched?.target_date || envelope.target_date || addMonthsIso(today, 6);
-  $("#sched-fixed-amount").value = sched?.amount_cents ? (sched.amount_cents / 100).toFixed(2) : "25.00";
-  $("#sched-fixed-cap").value = sched?.target_cents ? (sched.target_cents / 100).toFixed(2) : "";
+  $("#sched-mode").value = start.mode;
+  $("#sched-cadence").value = start.cadence;
+  $("#sched-target-amount").value = dollars(start.target_cents || goal.target_cents);
+  $("#sched-target-date").value = start.target_date || goal.target_date || "";
+  $("#sched-fixed-amount").value = dollars(sched?.amount_cents);
+  $("#sched-fixed-cap").value = dollars(sched?.target_cents);
   $("#sched-anchor-date").value = sched?.anchor_date || today;
   $("#sched-active").checked = sched ? sched.active === 1 : true;
   $("#btn-delete-schedule").hidden = !sched;
+  $("#btn-cancel-schedule").textContent = justCreated ? "Not now" : "Cancel";
 
   syncScheduleFieldVisibility();
   updateSchedulePreview();
   $("#schedule-dialog").showModal();
 }
 
-function addMonthsIso(iso, months) {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1 + months, d));
-  return dt.toISOString().slice(0, 10);
+function syncScheduleFieldVisibility() {
+  const byDate = $("#sched-mode").value === "target_date";
+  $("#sched-target-fields").hidden = !byDate;
+  $("#sched-fixed-fields").hidden = byDate;
+  // Only the visible fields may be required, or the browser silently blocks saving.
+  $("#sched-target-amount").required = byDate;
+  $("#sched-target-date").required = byDate;
+  $("#sched-fixed-amount").required = !byDate;
 }
 
-function syncScheduleFieldVisibility() {
-  const mode = $("#sched-mode").value;
-  $("#sched-target-fields").hidden = mode !== "target_date";
-  $("#sched-fixed-fields").hidden = mode !== "fixed_amount";
-}
+const CADENCE_TEXT = {
+  daily: "every day",
+  weekly: "every week",
+  biweekly: "every 2 weeks",
+  semimonthly: "on the 1st and 15th",
+  monthly: "every month",
+};
 
 function updateSchedulePreview() {
   const env = getEnvelopeById($("#sched-envelope-id").value);
@@ -688,8 +697,8 @@ function updateSchedulePreview() {
   if (mode === "fixed_amount") {
     const amt = dollarsToCents($("#sched-fixed-amount").value);
     preview.textContent = amt > 0
-      ? `Sets aside ${formatMoney(amt)} (${cadence}) from Safe-to-Spend into ${env?.name || "this goal"}.`
-      : "Enter a positive amount per period.";
+      ? `Sets aside ${formatMoney(amt)} ${CADENCE_TEXT[cadence]} from Safe-to-Spend into ${env?.name || "this goal"}.`
+      : "Enter how much to set aside each time.";
     return;
   }
 
@@ -719,7 +728,7 @@ function updateSchedulePreview() {
 
   const perPeriod = remaining > 0 ? Math.ceil(remaining / approxPeriods) : 0;
   preview.textContent = remaining > 0
-    ? `About ${formatMoney(perPeriod)} per ${cadence === "daily" ? "day" : cadence} (~${approxPeriods} runs) to reach ${formatMoney(targetCents)} by ${targetDate}.`
+    ? `About ${formatMoney(perPeriod)} ${CADENCE_TEXT[cadence]} (about ${approxPeriods} times) to reach ${formatMoney(targetCents)} by ${targetDate}.`
     : `Target of ${formatMoney(targetCents)} is already funded.`;
 }
 
@@ -846,6 +855,7 @@ $("#envelope-form").addEventListener("submit", async (ev) => {
   if (!id && initialVal) {
     payload.initial_amount_cents = dollarsToCents(initialVal);
   }
+  let newGoalId = null;
   try {
     if (id) {
       await api(`/api/envelopes/${encodeURIComponent(id)}`, {
@@ -854,14 +864,16 @@ $("#envelope-form").addEventListener("submit", async (ev) => {
       });
       showBanner(`Updated ${payload.name}.`, "success");
     } else {
-      await api("/api/envelopes", {
+      const created = await api("/api/envelopes", {
         method: "POST",
         body: JSON.stringify(payload),
       });
+      newGoalId = created.id;
       showBanner(`Created ${payload.name}.`, "success");
     }
     $("#envelope-dialog").close();
     await refreshAll();
+    if (newGoalId) openScheduleModal(getEnvelopeById(newGoalId), { justCreated: true });
   } catch (err) {
     showBanner(err.message, "error");
   }

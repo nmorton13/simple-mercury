@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attentionItems, canAssign, groupGoals, needsGoal } from "../public/goals.js";
+import { attentionItems, canAssign, groupGoals, needsGoal, newScheduleDefaults } from "../public/goals.js";
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
 const txn = (over = {}) => ({
@@ -76,5 +76,21 @@ describe("needs attention", () => {
     expect(items.map((i) => i.type)).toEqual(["sync", "overspent", "sweep", "skipped", "unsorted"]);
     expect(items[1].cents).toBe(1840);
     expect(items[4].count).toBe(1);
+  });
+});
+
+describe("starting choices for auto-fund", () => {
+  it("does not give an everyday goal a deadline", () => {
+    const defaults = newScheduleDefaults(goal({ target_cents: 60000 }));
+    expect(defaults).toMatchObject({ mode: "fixed_amount", cadence: "biweekly", target_date: null });
+  });
+
+  it("works toward the date when the goal has one", () => {
+    expect(newScheduleDefaults(goal({ target_cents: 400000, target_date: "2027-06-01" }))).toEqual({
+      mode: "target_date",
+      cadence: "biweekly",
+      target_cents: 400000,
+      target_date: "2027-06-01",
+    });
   });
 });

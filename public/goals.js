@@ -13,6 +13,21 @@ export function goalTarget(goal) {
   };
 }
 
+/**
+ * Starting choices for a goal's first auto-fund. Only a goal with a deadline starts on
+ * "reach target by date": saving that style gives the goal a deadline, which would move
+ * everyday money like groceries under "Saving toward".
+ */
+export function newScheduleDefaults(goal) {
+  const target = goalTarget(goal);
+  return {
+    mode: target.date ? "target_date" : "fixed_amount",
+    cadence: "biweekly",
+    target_cents: target.cents,
+    target_date: target.date,
+  };
+}
+
 export function groupGoals(dashboard) {
   const checking = dashboard.envelopes || [];
   return {
