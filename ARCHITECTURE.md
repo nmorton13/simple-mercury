@@ -44,6 +44,7 @@ flowchart LR
 - `POST /api/envelopes`, `PATCH /api/envelopes/:id` — Creates or edits virtual envelopes.
 - `POST /api/transfers` — Writes paired atomic `ledger_entries` (Safe-to-Spend ↔ Envelope or Envelope ↔ Envelope).
 - `PATCH /api/transactions/:id/envelope` — Sets `assignment_source = 'manual'` and optionally upserts a `merchant_rules` entry.
+- `POST /api/rules`, `DELETE /api/rules/:id` — Creates or deletes merchant matching rules.
 - `POST /api/schedules`, `POST /api/schedules/run`, Cron drips — Evaluates due schedules and writes idempotent `ledger_entries` keyed by `(schedule_id, run_key)`.
 
 ### Lifecycle Cascades

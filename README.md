@@ -117,7 +117,7 @@ Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu t
    npx wrangler secret put OWNER_EMAIL -c wrangler.prod.jsonc
    ```
 
-6. Register your **Mercury Webhook** (Mercury Dashboard → **Settings → Webhooks**):
+6. Optional: register a **Mercury Webhook** so purchases show up without waiting for a sync (Mercury Dashboard → **Settings → Webhooks**):
    - Destination URL: `https://<your-custom-domain>/webhooks/mercury`
    - Recommended event types: `transaction.created`, `transaction.updated`, `checkingAccount.balance.updated`, `savingsAccount.balance.updated`
    - Copy the signing secret (Mercury displays it once) and store it in Cloudflare:
