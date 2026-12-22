@@ -90,12 +90,15 @@ async function handleApi(
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
-  // Tailscale Serve terminates HTTPS and forwards over local HTTP, so browsers send https:// Origin.
-  const expectedOrigin = authMode === "tailscale" ? `https://${url.host}` : url.origin;
+  // Tailscale Serve terminates HTTPS and forwards over local HTTP, so the browser's Origin is
+  // https:// while url.origin is http://. `wrangler dev` rewrites that Origin to http:// itself,
+  // so both forms of this host are ours.
+  const ownOrigins = [url.origin];
+  if (authMode === "tailscale") ownOrigins.push(`https://${url.host}`);
   const origin = request.headers.get("Origin");
   if (
     method !== "GET" &&
-    ((origin && origin !== expectedOrigin) || request.headers.get("Sec-Fetch-Site") === "cross-site")
+    ((origin && !ownOrigins.includes(origin)) || request.headers.get("Sec-Fetch-Site") === "cross-site")
   ) {
     return jsonResponse({ error: "Forbidden" }, 403);
   }

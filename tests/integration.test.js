@@ -549,7 +549,7 @@ describe("activity filters", () => {
 });
 
 describe("Tailscale Serve writes and CSRF checks", () => {
-  it("accepts same-origin HTTPS writes proxied over HTTP and rejects cross-origin or wrong-scheme origins", async () => {
+  it("accepts same-origin HTTPS writes proxied over HTTP and rejects other sites", async () => {
     const db = database();
     const env = {
       DB: db,
@@ -577,9 +577,16 @@ describe("Tailscale Serve writes and CSRF checks", () => {
     });
     expect(ok.status).toBe(201);
 
-    // Cross-origin, downgraded HTTP Origin, cross-site fetch, and unauthorized login all fail
+    // `wrangler dev` rewrites the browser's https:// Origin to http:// before the Worker sees it
+    const rewritten = await post({
+      Origin: "http://my-mac.tail1234.ts.net",
+      "Sec-Fetch-Site": "same-origin",
+    });
+    expect(rewritten.status).toBe(201);
+
+    // Other sites, other hosts on the tailnet, cross-site fetches, and unauthorized logins all fail
     expect((await post({ Origin: "https://evil.example.com" })).status).toBe(403);
-    expect((await post({ Origin: "http://my-mac.tail1234.ts.net" })).status).toBe(403);
+    expect((await post({ Origin: "https://other.tail1234.ts.net" })).status).toBe(403);
     expect(
       (
         await post({
