@@ -8,9 +8,11 @@ import {
   buildTransferEntries,
   computeEnvelopeBalance,
   computeSafeToSpend,
+  PROTECTED_GOALS_DEFAULT_ID,
 } from "./ledger.ts";
 import { inferRuleForTransaction, matchTransactionToRule, normalizeMerchantText } from "./rules.ts";
 import type {
+  AccountRole,
   DripCadence,
   DripMode,
   DripScheduleRow,
@@ -73,21 +75,29 @@ export async function getDashboardData(db: D1Database, today: string = todayIsoD
   }
 
   const checkingEnvelopes: EnvelopeSummary[] = [];
+  const protectedGoals: EnvelopeSummary[] = [];
   for (const env of envelopesRes.results) {
-    if (env.account_role !== "primary_checking") continue;
+    if (env.account_role !== "primary_checking" && env.account_role !== "protected_savings") {
+      continue;
+    }
     const bal = computeEnvelopeBalance({
       id: env.id,
       ledgerDeltaCents: ledgerMap.get(env.id) ?? 0,
       assignedTransactions: txnsByEnvelope.get(env.id) ?? [],
     });
     const sched = scheduleByEnvelope.get(env.id) ?? null;
-    checkingEnvelopes.push({
+    const summary: EnvelopeSummary = {
       ...env,
       balance_cents: bal.balance_cents,
       allocated_cents: bal.allocated_cents,
       spent_cents: bal.spent_cents,
       schedule: sched ? { ...sched, ...summarizeSchedule(sched, bal.balance_cents, today) } : null,
-    });
+    };
+    if (env.account_role === "protected_savings") {
+      protectedGoals.push(summary);
+    } else {
+      checkingEnvelopes.push(summary);
+    }
   }
 
   const checkingPendingTxns = checking
@@ -106,6 +116,8 @@ export async function getDashboardData(db: D1Database, today: string = todayIsoD
     checkingCurrentCents: checking?.current_balance_cents ?? 0,
     envelopeBalancesCents: checkingEnvelopes.map((e) => e.balance_cents),
     checkingTransactions: checkingPendingTxns,
+    protectedGoalBalancesCents: protectedGoals.map((g) => g.balance_cents),
+    savingsAvailableCents: savings?.available_balance_cents ?? 0,
   });
 
   const syncMeta: Record<string, string> = {};
@@ -156,6 +168,7 @@ export async function getDashboardData(db: D1Database, today: string = todayIsoD
     savings,
     safe_to_spend: safeToSpend,
     envelopes: checkingEnvelopes,
+    protected_goals: protectedGoals,
     activity,
     sync: {
       last_full_sync_at: syncMeta.last_full_sync_at ?? null,
@@ -169,6 +182,7 @@ export async function createEnvelope(
   db: D1Database,
   input: {
     name: string;
+    account_role?: AccountRole;
     kind?: EnvelopeKind;
     color?: string;
     target_cents?: number | null;
@@ -181,8 +195,13 @@ export async function createEnvelope(
 
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
-  const kind: EnvelopeKind = input.kind === "goal" ? "goal" : "expense";
-  const color = input.color?.trim() || (kind === "goal" ? "#0369a1" : "#0f766e");
+  const accountRole: AccountRole =
+    input.account_role === "protected_savings" ? "protected_savings" : "primary_checking";
+  const kind: EnvelopeKind =
+    accountRole === "protected_savings" ? "goal" : input.kind === "goal" ? "goal" : "expense";
+  const color =
+    input.color?.trim() ||
+    (accountRole === "protected_savings" ? "#1d4ed8" : kind === "goal" ? "#0369a1" : "#0f766e");
   const targetCents =
     typeof input.target_cents === "number" && Number.isInteger(input.target_cents) && input.target_cents > 0
       ? input.target_cents
@@ -197,10 +216,11 @@ export async function createEnvelope(
       .prepare(
         `INSERT INTO envelopes (
           id, account_role, kind, name, color, target_cents, target_date, sort_order, created_at, updated_at
-        ) VALUES (?, 'primary_checking', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
+        accountRole,
         kind,
         name,
         color,
@@ -330,13 +350,42 @@ export async function archiveEnvelope(db: D1Database, id: string): Promise<boole
   return true;
 }
 
+async function resolveOrCreateDefaultProtectedGoal(db: D1Database): Promise<string> {
+  const existing = await db
+    .prepare(
+      `SELECT id FROM envelopes
+       WHERE account_role = 'protected_savings' AND archived_at IS NULL
+       ORDER BY sort_order ASC, created_at ASC LIMIT 1`,
+    )
+    .first<{ id: string }>();
+  if (existing) return existing.id;
+
+  const created = await createEnvelope(db, {
+    name: "Protected Savings",
+    account_role: "protected_savings",
+    kind: "goal",
+    color: "#1d4ed8",
+  });
+  return created.id;
+}
+
 export async function executeVirtualTransfer(
   db: D1Database,
   input: { from_id: string; to_id: string; amount_cents: number; note?: string },
 ): Promise<{ transfer_group_id: string }> {
+  let fromId = input.from_id;
+  let toId = input.to_id;
+
+  if (fromId === PROTECTED_GOALS_DEFAULT_ID) {
+    fromId = await resolveOrCreateDefaultProtectedGoal(db);
+  }
+  if (toId === PROTECTED_GOALS_DEFAULT_ID) {
+    toId = await resolveOrCreateDefaultProtectedGoal(db);
+  }
+
   const built = buildTransferEntries({
-    fromId: input.from_id,
-    toId: input.to_id,
+    fromId,
+    toId,
     amountCents: input.amount_cents,
   });
   if (!built.ok) {
@@ -436,12 +485,13 @@ export async function listTransactions(
 
 export async function listSchedules(db: D1Database, today: string = todayIsoDate()) {
   const dash = await getDashboardData(db, today);
-  return dash.envelopes
+  return [...dash.envelopes, ...dash.protected_goals]
     .filter((e) => e.schedule !== null)
     .map((e) => ({
       ...e.schedule!,
       envelope_name: e.name,
       envelope_balance_cents: e.balance_cents,
+      account_role: e.account_role,
     }));
 }
 
@@ -773,9 +823,13 @@ export async function runDueDripsInDb(
   const dash = await getDashboardData(db, asOfDate);
   let remainingSafeToSpend = dash.safe_to_spend.safe_to_spend_cents;
   const balanceByEnvelope = new Map<string, number>();
-  for (const env of dash.envelopes) {
+  const roleByEnvelope = new Map<string, AccountRole>();
+  for (const env of [...dash.envelopes, ...dash.protected_goals]) {
     balanceByEnvelope.set(env.id, env.balance_cents);
+    roleByEnvelope.set(env.id, env.account_role);
   }
+  let protectedTotal = dash.safe_to_spend.protected_goals_total_cents;
+  const savingsAvailable = dash.safe_to_spend.savings_available_cents;
 
   const dueRes = await db
     .prepare(
@@ -815,7 +869,15 @@ export async function runDueDripsInDb(
         continue;
       }
 
-      if (remainingSafeToSpend < amountCents) {
+      const isProtected = roleByEnvelope.get(sched.envelope_id) === "protected_savings";
+      let requiredSafeToSpend = amountCents;
+      if (isProtected) {
+        const prevSweep = Math.max(0, protectedTotal - savingsAvailable);
+        const nextSweep = Math.max(0, protectedTotal + amountCents - savingsAvailable);
+        requiredSafeToSpend = nextSweep - prevSweep;
+      }
+
+      if (remainingSafeToSpend < requiredSafeToSpend) {
         skippedReason = `Paused on ${runDate}: Safe-to-Spend is below scheduled drip`;
         skippedCount += 1;
         await db
@@ -866,11 +928,18 @@ export async function runDueDripsInDb(
       await db.batch(batch);
 
       if (!existingEntry) {
-        // Accounting update: only positive portion above 0 reduces Safe-to-Spend
         const beforePositive = Math.max(0, currentBal);
         currentBal += amountCents;
         const afterPositive = Math.max(0, currentBal);
-        remainingSafeToSpend -= afterPositive - beforePositive;
+        const positiveDelta = afterPositive - beforePositive;
+        if (isProtected) {
+          const prevSweep = Math.max(0, protectedTotal - savingsAvailable);
+          protectedTotal += positiveDelta;
+          const nextSweep = Math.max(0, protectedTotal - savingsAvailable);
+          remainingSafeToSpend -= nextSweep - prevSweep;
+        } else {
+          remainingSafeToSpend -= positiveDelta;
+        }
         balanceByEnvelope.set(sched.envelope_id, currentBal);
         entriesCreated += 1;
         totalDrippedCents += amountCents;

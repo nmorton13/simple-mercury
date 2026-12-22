@@ -5,8 +5,13 @@ SimpleMercury is a single-owner, Simple Bank–inspired envelope budgeting app r
 ## Non-Negotiable Invariants
 1. **Read-Only Bank Boundary:** The Worker only calls Mercury read endpoints (`GET /accounts`, `GET /transactions`, `GET /transaction/{id}`, `GET /events`) and receives signed webhooks. It never initiates real transfers or writes to Mercury.
 2. **Integer-Cent Money:** All amounts in D1 and domain logic are signed integer cents. Dollars from Mercury are converted at the boundary (`Math.round(amount * 100)`).
-3. **Exact Safe-to-Spend Accounting:** `safe_to_spend_cents = checking.available_balance_cents - SUM(MAX(0, envelope_balance_cents))`. Overspent envelopes display negative balances while Safe-to-Spend strictly reflects real remaining cash.
-4. **Savings Isolation:** `Mercury Savings` (`role = 'protected_savings'`) is displayed in a separate Protected Goals section and never contributes to or draws from Checking Safe-to-Spend.
+3. **Exact Safe-to-Spend & Protected Goals Accounting:**
+   - `reserved_envelopes = SUM(MAX(0, checking_envelope_balance))`
+   - `protected_goals_total = SUM(MAX(0, protected_goal_balance))`
+   - `pending_sweep_to_savings = MAX(0, protected_goals_total - savings.available_balance_cents)`
+   - `safe_to_spend_cents = checking.available_balance_cents - reserved_envelopes - pending_sweep_to_savings`
+   Overspent envelopes display negative balances while Safe-to-Spend strictly reflects actual remaining Checking cash. Moving funds virtually into Protected Goals reserves them immediately and increments the Mercury Savings sweep reminder; once the real Checking-to-Savings transfer settles in Mercury, Safe-to-Spend remains unchanged with zero drift.
+4. **Savings Isolation:** `Mercury Savings` (`role = 'protected_savings'`) transactions never mix with Checking spending envelopes, and excess Savings balances or interest never inflate Checking Safe-to-Spend.
 5. **Manual Assignment Wins:** Auto-matching merchant rules only assign transactions where `assignment_source IS NULL`. A user's manual envelope assignment (`assignment_source = 'manual'`) is never overwritten by sync or rules.
 6. **Idempotent Sync & Drips:** Events deduplicate by `mercury_events.id`; scheduled drips deduplicate by `UNIQUE(schedule_id, run_key)`. Re-running sync, webhooks, or cron is always safe.
 7. **Zero Network I/O in DB Transactions:** Mercury HTTP calls complete before atomic D1 batch writes begin.

@@ -54,24 +54,36 @@ export interface SafeToSpendSummary {
   checking_current_cents: number;
   reserved_in_envelopes_cents: number;
   overspent_envelopes_cents: number;
+  protected_goals_total_cents: number;
+  savings_available_cents: number;
+  pending_sweep_to_savings_cents: number;
+  excess_in_savings_cents: number;
   safe_to_spend_cents: number;
   pending_incoming_cents: number;
 }
 
 /**
- * Exact Safe-to-Spend invariant:
- *   reserved_in_envelopes_cents = SUM(MAX(0, envelope.balance_cents))
- *   safe_to_spend_cents = checking_available_cents - reserved_in_envelopes_cents
+ * Exact Safe-to-Spend & Protected Goals invariant:
+ *   reserved_in_envelopes_cents    = SUM(MAX(0, checking_envelope.balance_cents))
+ *   protected_goals_total_cents    = SUM(MAX(0, protected_goal.balance_cents))
+ *   pending_sweep_to_savings_cents = MAX(0, protected_goals_total_cents - savings_available_cents)
+ *   excess_in_savings_cents        = MAX(0, savings_available_cents - protected_goals_total_cents)
+ *   safe_to_spend_cents            = checking_available_cents
+ *                                    - reserved_in_envelopes_cents
+ *                                    - pending_sweep_to_savings_cents
  *
- * Overspent envelopes show their negative balance clearly while Safe-to-Spend
- * automatically reflects actual remaining cash without double-deducting when
- * the overspend is later covered.
+ * Moving money virtually into Protected Goals reserves it out of Safe-to-Spend immediately
+ * and increments pending_sweep_to_savings_cents. Once the real transfer from Checking to
+ * Savings completes in Mercury, Checking drops by the same amount that pending_sweep drops,
+ * keeping Safe-to-Spend completely unchanged with zero drift.
  */
 export function computeSafeToSpend(params: {
   checkingAvailableCents: number;
   checkingCurrentCents: number;
   envelopeBalancesCents: ReadonlyArray<number>;
   checkingTransactions: ReadonlyArray<{ status: string; amount_cents: number }>;
+  protectedGoalBalancesCents?: ReadonlyArray<number>;
+  savingsAvailableCents?: number;
 }): SafeToSpendSummary {
   let reserved = 0;
   let overspent = 0;
@@ -82,6 +94,17 @@ export function computeSafeToSpend(params: {
       overspent += -bal;
     }
   }
+
+  let protectedTotal = 0;
+  for (const bal of params.protectedGoalBalancesCents ?? []) {
+    if (bal > 0) {
+      protectedTotal += bal;
+    }
+  }
+
+  const savingsAvailable = params.savingsAvailableCents ?? 0;
+  const pendingSweepToSavings = Math.max(0, protectedTotal - savingsAvailable);
+  const excessInSavings = Math.max(0, savingsAvailable - protectedTotal);
 
   let pendingIncoming = 0;
   for (const txn of params.checkingTransactions) {
@@ -95,12 +118,17 @@ export function computeSafeToSpend(params: {
     checking_current_cents: params.checkingCurrentCents,
     reserved_in_envelopes_cents: reserved,
     overspent_envelopes_cents: overspent,
-    safe_to_spend_cents: params.checkingAvailableCents - reserved,
+    protected_goals_total_cents: protectedTotal,
+    savings_available_cents: savingsAvailable,
+    pending_sweep_to_savings_cents: pendingSweepToSavings,
+    excess_in_savings_cents: excessInSavings,
+    safe_to_spend_cents: params.checkingAvailableCents - reserved - pendingSweepToSavings,
     pending_incoming_cents: pendingIncoming,
   };
 }
 
 export const SAFE_TO_SPEND_ID = "safe_to_spend";
+export const PROTECTED_GOALS_DEFAULT_ID = "protected_goals_default";
 
 export interface TransferValidationResult {
   ok: true;

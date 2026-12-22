@@ -18,6 +18,7 @@ import {
 import { createMercuryClient } from "./lib/mercury.ts";
 import { applyMercuryEvent, runFullSync } from "./lib/sync.ts";
 import type {
+  AccountRole,
   DripCadence,
   DripMode,
   EnvelopeKind,
@@ -73,6 +74,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (method === "POST" && path === "/api/envelopes") {
       const body = await readJsonBody<{
         name: string;
+        account_role?: AccountRole;
         kind?: EnvelopeKind;
         color?: string;
         target_cents?: number | null;

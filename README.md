@@ -3,8 +3,8 @@
 SimpleMercury is a single-owner, Simple Bank–inspired envelope budgeting web app running on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access** and backed by read-only **Mercury Bank** data. Virtual envelopes, drag-and-drop allocations, and automated daily or per-paycheck goal drips live in D1; the app never initiates real bank transfers on Mercury.
 
 ## Features
-- **Safe-to-Spend:** Calculated from Mercury Checking available balance minus positive envelope reserves (`Checking Available - SUM(MAX(0, envelope_balance))`). Pending card swipes count immediately; pending incoming deposits appear separately until settled.
-- **Protected Goals:** Mercury Savings stays isolated in its own section outside Checking Safe-to-Spend and everyday envelopes.
+- **Safe-to-Spend:** Calculated from Mercury Checking available balance minus positive envelope reserves and any pending sweep to Protected Goals. Pending card swipes count immediately; pending incoming deposits appear separately until settled.
+- **Protected Goals & Sweep Tracker:** Create and fund virtual Protected Goals (dragging from Safe-to-Spend or using auto-drips) while keeping Mercury Savings isolated from everyday spending. SimpleMercury automatically calculates the exact amount to sweep from Checking to Savings in Mercury and clears the reminder with zero balance drift once that transfer settles.
 - **Drag-and-Drop Envelopes:** Drag from Safe-to-Spend onto any envelope (or between envelopes) on desktop, or tap **Fund** / **Move money** on mobile, to record an atomic integer-cent virtual transfer.
 - **Mobile App Experience (PWA):** Includes a mobile bottom navigation bar, bottom-sheet modals, safe-area support, and a web manifest so you can add it to your iPhone or Android Home Screen as a standalone app.
 - **Automated Goal Drips:** Fund envelopes by target amount and date (e.g., `$500` in 6 months) or a fixed amount on a daily, weekly, biweekly, semi-monthly (1st and 15th), or monthly cadence via Cloudflare Worker Cron (`0 12 * * *` UTC) or on demand.

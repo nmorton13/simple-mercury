@@ -134,6 +134,61 @@ describe("Safe-to-Spend and envelope ledger math", () => {
       buildTransferEntries({ fromId: SAFE_TO_SPEND_ID, toId: "groceries", amountCents: -50 }).ok,
     ).toBe(false);
   });
+
+  it("tracks virtual Protected Goals transfers and clears sweep reminder with zero drift after real Mercury Savings transfer", () => {
+    // Step 1: Checking $1,000, Savings $0, Groceries $200, Protected Goal moved $300 virtually
+    const beforeSweep = computeSafeToSpend({
+      checkingAvailableCents: 100000,
+      checkingCurrentCents: 100000,
+      envelopeBalancesCents: [20000],
+      checkingTransactions: [],
+      protectedGoalBalancesCents: [30000],
+      savingsAvailableCents: 0,
+    });
+    expect(beforeSweep.protected_goals_total_cents).toBe(30000);
+    expect(beforeSweep.pending_sweep_to_savings_cents).toBe(30000);
+    expect(beforeSweep.excess_in_savings_cents).toBe(0);
+    expect(beforeSweep.safe_to_spend_cents).toBe(50000);
+
+    // Step 2: User transfers real $300 from Checking to Savings in Mercury -> Checking $700, Savings $300
+    const afterSweep = computeSafeToSpend({
+      checkingAvailableCents: 70000,
+      checkingCurrentCents: 70000,
+      envelopeBalancesCents: [20000],
+      checkingTransactions: [],
+      protectedGoalBalancesCents: [30000],
+      savingsAvailableCents: 30000,
+    });
+    expect(afterSweep.pending_sweep_to_savings_cents).toBe(0);
+    expect(afterSweep.excess_in_savings_cents).toBe(0);
+    expect(afterSweep.safe_to_spend_cents).toBe(50000); // Zero drift!
+
+    // Step 3: Savings earns $1.25 interest -> stays isolated from Checking Safe-to-Spend
+    const afterInterest = computeSafeToSpend({
+      checkingAvailableCents: 70000,
+      checkingCurrentCents: 70000,
+      envelopeBalancesCents: [20000],
+      checkingTransactions: [],
+      protectedGoalBalancesCents: [30000],
+      savingsAvailableCents: 30125,
+    });
+    expect(afterInterest.pending_sweep_to_savings_cents).toBe(0);
+    expect(afterInterest.excess_in_savings_cents).toBe(125);
+    expect(afterInterest.safe_to_spend_cents).toBe(50000);
+
+    // Step 4: User moves $100 back from Protected Goals to Safe-to-Spend (before transferring back in Mercury)
+    const afterPullBack = computeSafeToSpend({
+      checkingAvailableCents: 70000,
+      checkingCurrentCents: 70000,
+      envelopeBalancesCents: [20000],
+      checkingTransactions: [],
+      protectedGoalBalancesCents: [20000],
+      savingsAvailableCents: 30000,
+    });
+    expect(afterPullBack.pending_sweep_to_savings_cents).toBe(0);
+    expect(afterPullBack.excess_in_savings_cents).toBe(10000); // Reminder to move $100 back to Checking
+    expect(afterPullBack.safe_to_spend_cents).toBe(50000); // Never overstates actual Checking cash!
+  });
 });
 
 describe("Automated drip schedules", () => {

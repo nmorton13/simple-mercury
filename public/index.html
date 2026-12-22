@@ -82,6 +82,10 @@
               <dt>Set aside in envelopes</dt>
               <dd id="math-reserved">-$0.00</dd>
             </div>
+            <div class="math-row" id="math-sweep-row" hidden>
+              <dt>Reserved for Protected Goals sweep</dt>
+              <dd id="math-sweep">-$0.00</dd>
+            </div>
             <div class="math-row" id="math-overspent-row" hidden>
               <dt>Covered envelope overages</dt>
               <dd id="math-overspent" class="text-danger">$0.00</dd>
@@ -94,15 +98,21 @@
         </details>
       </div>
 
-      <aside class="savings-panel" aria-label="Protected Goals">
+      <aside id="savings-card" class="savings-panel" aria-label="Protected Goals">
         <div class="savings-head">
-          <h2>Protected Goals</h2>
-          <p id="savings-name" class="muted-line">Mercury Savings</p>
+          <div>
+            <h2>Protected Goals</h2>
+            <p id="savings-name" class="muted-line">Mercury Savings</p>
+          </div>
+          <div class="savings-head-actions">
+            <button type="button" id="btn-fund-protected" class="btn btn-secondary">Fund</button>
+            <button type="button" id="btn-new-protected" class="btn btn-ghost">New goal</button>
+          </div>
         </div>
         <div id="savings-amount" class="savings-amount">$0.00</div>
-        <p class="muted-line">
-          Kept separate from Safe-to-Spend and everyday envelopes.
-        </p>
+        <p id="savings-actual-line" class="muted-line">In Mercury Savings: $0.00</p>
+        <div id="sweep-callout" class="sweep-callout" hidden></div>
+        <div id="protected-goals-mini" class="protected-mini-list"></div>
         <div class="savings-footer">
           <button type="button" id="btn-run-drips" class="btn btn-ghost">Run due drips</button>
         </div>
@@ -142,10 +152,16 @@
     <!-- Goals View -->
     <section id="view-goals" class="view-section" hidden>
       <div class="section-header">
-        <h2>Goals</h2>
+        <h2>Checking goals</h2>
         <button type="button" class="btn btn-secondary" data-new-kind="goal">New goal</button>
       </div>
       <div id="goals-grid" class="envelope-grid"></div>
+
+      <div class="section-header section-header-spaced">
+        <h2>Protected goals</h2>
+        <button type="button" class="btn btn-secondary" data-new-protected="true">New protected goal</button>
+      </div>
+      <div id="protected-goals-grid" class="envelope-grid"></div>
     </section>
 
     <!-- Activity View -->
@@ -254,13 +270,14 @@
       </div>
 
       <input type="hidden" id="env-id" />
+      <input type="hidden" id="env-account-role" value="primary_checking" />
 
       <div class="field-row">
         <label class="field">
           <span>Name</span>
           <input type="text" id="env-name" class="input" placeholder="e.g. Groceries" required />
         </label>
-        <label class="field">
+        <label class="field" id="env-kind-wrap">
           <span>Type</span>
           <select id="env-kind" class="select">
             <option value="expense">Expense</option>
