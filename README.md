@@ -19,11 +19,11 @@ SimpleMercury is an independent project and isn't affiliated with Mercury.
 - **Goals:** Every pot of money is a goal. **Everyday** goals, like groceries, have no deadline and leftovers build up. **Saving toward** goals have a target date. **Protected in Savings** goals are backed by your Mercury Savings account.
 - **Move money:** Drag Safe-to-Spend onto a goal, or one goal onto another. On a phone, use **Move money** or **Add money**.
 - **Auto-fund:** Fill a goal by a target date or by a fixed amount, on a daily, weekly, every-two-weeks, twice-monthly, or monthly schedule. New goals offer this as soon as you create them.
-- **Due dates:** Tick **Due every month** on a goal and pick the day, like a water bill on the 5th. The goal shows its next due date, and **Due date calendar** in the **⋯** menu shows everything due. Due dates are reminders only: they don't move money or track whether a bill was paid.
+- **Due dates:** Tick **Due every month** on a goal and pick the day, like a water bill on the 5th. The goal shows its next due date. Tap it, or choose **Due date calendar** in the **⋯** menu, to see everything due on a monthly calendar. Due dates are reminders only: they don't move money or track whether a bill was paid.
 - **Choose a goal:** Unsorted purchases show a **Choose goal** button. You can have a merchant always go to the same goal, or leave a purchase in Safe-to-Spend.
 - **Activity:** Search your full history, filter it by goal, date, or money in and out, and see the total for whatever you picked.
 - **Needs attention:** The home screen lists overspent goals, transfers to make in Mercury, skipped auto-funding, out-of-date balances, and recent purchases that need a goal.
-- **Stays current:** Syncs daily, on demand, and through Mercury webhooks if you set them up.
+- **Stays current:** Syncs daily and on demand. Set up the optional **Mercury webhook** and Mercury also tells the app about each transaction as it happens, so purchases show up without waiting for a sync.
 - **Works on your phone:** Add it to your home screen to use it like an app.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the balances are calculated, how data flows, and the security model.

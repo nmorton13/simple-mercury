@@ -417,6 +417,7 @@ button, input, select {
 }
 
 .goal-card {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-content: start;
@@ -438,6 +439,25 @@ button, input, select {
 .goal-name {
   font-weight: 600;
   overflow-wrap: anywhere;
+  color: inherit;
+  text-decoration: none;
+}
+
+/* The goal's link covers its whole card; the due date button sits on top of it. */
+.goal-card .goal-name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.goal-card .goal-name:focus-visible {
+  outline: none;
+}
+
+.goal-card:has(.goal-name:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .goal-balance {
@@ -460,12 +480,30 @@ button, input, select {
 }
 
 .due-badge {
+  position: relative;
+  z-index: 1;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: inherit;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-weight: 500;
   color: var(--text);
   white-space: nowrap;
+}
+
+/* A bigger tap area than the text, so it's easy to hit on a phone. */
+.due-badge::after {
+  content: "";
+  position: absolute;
+  inset: -12px -6px -12px -10px;
+}
+
+.due-badge:hover {
+  text-decoration: underline;
 }
 
 .due-icon {
@@ -476,14 +514,6 @@ button, input, select {
   stroke: var(--accent);
   stroke-width: 2;
   stroke-linecap: round;
-}
-
-.due-link {
-  min-height: 44px;
-  padding: 0;
-  border: none;
-  background: none;
-  cursor: pointer;
 }
 
 .due-toggle {

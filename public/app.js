@@ -226,12 +226,12 @@ function progressBar(goal) {
 
 function goalCard(goal) {
   return `
-    <a class="goal-card" href="#goal-${escapeHtml(goal.id)}" draggable="true" data-goal-id="${escapeHtml(goal.id)}">
-      <span class="goal-name">${escapeHtml(goal.name)}</span>
+    <div class="goal-card" draggable="true" data-goal-id="${escapeHtml(goal.id)}">
+      <a class="goal-name" href="#goal-${escapeHtml(goal.id)}" draggable="false">${escapeHtml(goal.name)}</a>
       <span class="goal-balance ${goal.balance_cents < 0 ? "is-negative" : ""}">${formatMoney(goal.balance_cents)}</span>
       <span class="goal-detail">${dueBadge(goal)}<span>${goalDetail(goal)}</span></span>
       ${progressBar(goal)}
-    </a>`;
+    </div>`;
 }
 
 function renderGoalGroups(container, d) {
@@ -293,7 +293,7 @@ function renderGoalPage() {
       <p>${escapeHtml(summary)}</p>
       ${progressBar(goal)}
       ${!showsProgress(goal) && target.cents ? `<p>Target ${formatMoney(target.cents)}</p>` : ""}
-      ${goal.due_day ? `<button type="button" class="due-link" data-goal-action="calendar">${dueBadge(goal)}</button>` : ""}
+      ${dueBadge(goal)}
     </header>
     <div class="goal-actions">
       <button type="button" class="btn btn-primary" data-goal-action="add">Add money</button>
@@ -330,10 +330,6 @@ $("#view-goal").addEventListener("click", (ev) => {
   if (!goal) return;
   if (action === "add") openTransferModal(SAFE_TO_SPEND_ID, goal.id);
   if (action === "take") openTransferModal(goal.id, SAFE_TO_SPEND_ID);
-  if (action === "calendar") {
-    openMonth("calendar-view", goal.due_day);
-    $("#calendar-dialog").showModal();
-  }
   if (action === "edit") openEnvelopeModal(goal);
   if (action === "schedule") openScheduleModal(goal);
 });
@@ -583,7 +579,14 @@ function dueText(dueDay) {
 }
 
 function dueBadge(goal) {
-  return goal.due_day ? `<span class="due-badge">${DUE_ICON}${dueText(goal.due_day)}</span>` : "";
+  if (!goal.due_day) return "";
+  const text = dueText(goal.due_day);
+  return `<button type="button" class="due-badge" data-due-calendar="${goal.due_day}" aria-label="${text}. Show all due dates">${DUE_ICON}${text}</button>`;
+}
+
+function openDueCalendar(dueDay) {
+  openMonth("calendar-view", dueDay);
+  $("#calendar-dialog").showModal();
 }
 
 function openMonth(id, dueDay) {
@@ -664,9 +667,10 @@ $("#env-has-due").addEventListener("change", () => {
   if ($("#env-has-due").checked) openMonth("env-calendar", calendars["env-calendar"].day);
   syncDueField();
 });
-$("#btn-calendar").addEventListener("click", () => {
-  openMonth("calendar-view");
-  $("#calendar-dialog").showModal();
+$("#btn-calendar").addEventListener("click", () => openDueCalendar());
+document.addEventListener("click", (ev) => {
+  const badge = ev.target.closest("[data-due-calendar]");
+  if (badge) openDueCalendar(Number(badge.dataset.dueCalendar));
 });
 $("#calendar-view").addEventListener("click", (ev) => {
   if (ev.target.closest("a")) $("#calendar-dialog").close();
