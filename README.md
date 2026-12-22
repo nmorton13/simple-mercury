@@ -1,6 +1,6 @@
 # SimpleMercury
 
-SimpleMercury is a self-hosted budgeting app for one person with a **Mercury Bank** account, inspired by Simple Bank. It shows what's safe to spend after setting money aside for your goals, and sorts purchases into those goals. It reads your Mercury data but never moves real money: goals and transfers between them exist only in the app. It runs on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access**.
+SimpleMercury is a self-hosted budgeting app for one person ( or two with a joint account ) with a personal **Mercury Bank** account, inspired by Simple Bank. Simple Bank was my favorite banking app and I was really sad with it closed down. Nothing I have found since measured up. Then I found Mercury and it has an API ( and a MCP server also! ), so I build a frontend to mimic Simple and be happy about my banking app again. It shows what's safe to spend after setting money aside for your goals, and sorts purchases into those goals. It reads your Mercury data but never moves real money: goals and transfers between them exist only in the app. It runs on **Cloudflare Workers + D1 (SQLite)** behind **Cloudflare Access**.
 
 ![Desktop home screen: Safe-to-Spend, things that need attention, goals, and recent activity](docs/screenshots/desktop-home.png)
 
