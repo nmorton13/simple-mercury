@@ -6,9 +6,9 @@ Simple Bank was my favorite banking app and I was really sad when it closed down
 
 ![Desktop home screen: Safe-to-Spend, things that need attention, goals, and recent activity](docs/screenshots/desktop-home.png)
 
-| Home | Choose a goal | One goal | Due dates |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/phone-home.png" width="200" alt="Phone home screen with Safe-to-Spend and goals"> | <img src="docs/screenshots/phone-choose-goal.png" width="200" alt="Choosing which goal a purchase comes out of"> | <img src="docs/screenshots/phone-goal.png" width="200" alt="A Groceries goal with auto-funding and recent transactions"> | <img src="docs/screenshots/phone-calendar.png" width="200" alt="Calendar of everything due in a month, with a list of goals and dates"> |
+| Home | Choose a goal | One goal | Due dates | Activity |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/phone-home.png" width="160" alt="Phone home screen with Safe-to-Spend and goals"> | <img src="docs/screenshots/phone-choose-goal.png" width="160" alt="Choosing which goal a purchase comes out of"> | <img src="docs/screenshots/phone-goal.png" width="160" alt="A Groceries goal with auto-funding and recent transactions"> | <img src="docs/screenshots/phone-calendar.png" width="160" alt="Calendar of everything due in a month, with a list of goals and dates"> | <img src="docs/screenshots/phone-activity.png" width="160" alt="Activity filtered to money out this month, with a total"> |
 
 Screenshots use made-up data.
 
