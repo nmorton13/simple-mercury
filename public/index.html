@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SimpleMercury</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#overview" class="brand" data-tab="overview">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>SimpleMercury</span>
+      </a>
+
+      <nav class="nav-tabs" aria-label="Primary navigation">
+        <button type="button" class="nav-tab is-active" data-tab="overview">Overview</button>
+        <button type="button" class="nav-tab" data-tab="expenses">Expenses</button>
+        <button type="button" class="nav-tab" data-tab="goals">Goals</button>
+        <button type="button" class="nav-tab" data-tab="activity">Activity</button>
+        <button type="button" class="nav-tab" data-tab="rules">Rules</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span id="sync-status" class="sync-status">Not synced yet</span>
+        <button type="button" id="btn-sync" class="btn btn-secondary">Sync Mercury</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="banner" class="banner" hidden role="status" aria-live="polite"></div>
+
+    <!-- Safe-to-Spend & Protected Goals Header Strip -->
+    <section class="balance-stage" aria-label="Account summary">
+      <div
+        id="sts-card"
+        class="sts-panel"
+        draggable="true"
+        data-drag-source="safe_to_spend"
+        title="Drag onto any envelope below to fund it"
+      >
+        <div class="sts-top">
+          <div>
+            <h1 class="sts-title">Safe-to-Spend</h1>
+            <p id="checking-name" class="muted-line">Mercury Checking</p>
+          </div>
+          <div class="sts-actions">
+            <button type="button" id="btn-move-money" class="btn btn-primary">Move money</button>
+            <button type="button" id="btn-new-envelope" class="btn btn-ghost">New envelope</button>
+          </div>
+        </div>
+
+        <div class="sts-figure-row">
+          <div id="sts-amount" class="sts-amount">$0.00</div>
+          <div id="pending-in-note" class="pending-note" hidden></div>
+        </div>
+
+        <p class="drag-hint">
+          Drag this panel onto any envelope below to allocate funds, or drag one envelope onto another.
+        </p>
+
+        <details class="math-breakdown">
+          <summary>View balance math</summary>
+          <dl class="math-list">
+            <div class="math-row">
+              <dt>Checking available balance</dt>
+              <dd id="math-available">$0.00</dd>
+            </div>
+            <div class="math-row">
+              <dt>Set aside in envelopes</dt>
+              <dd id="math-reserved">-$0.00</dd>
+            </div>
+            <div class="math-row" id="math-overspent-row" hidden>
+              <dt>Covered envelope overages</dt>
+              <dd id="math-overspent" class="text-danger">$0.00</dd>
+            </div>
+            <div class="math-row math-total">
+              <dt>Safe-to-Spend</dt>
+              <dd id="math-sts">$0.00</dd>
+            </div>
+          </dl>
+        </details>
+      </div>
+
+      <aside class="savings-panel" aria-label="Protected Goals">
+        <div class="savings-head">
+          <h2>Protected Goals</h2>
+          <p id="savings-name" class="muted-line">Mercury Savings</p>
+        </div>
+        <div id="savings-amount" class="savings-amount">$0.00</div>
+        <p class="muted-line">
+          Kept separate from Safe-to-Spend and everyday envelopes.
+        </p>
+        <div class="savings-footer">
+          <button type="button" id="btn-run-drips" class="btn btn-ghost">Run due drips</button>
+        </div>
+      </aside>
+    </section>
+
+    <!-- Overview: Envelopes + Recent Activity -->
+    <section id="view-overview" class="view-section">
+      <div class="overview-grid">
+        <div class="envelopes-column">
+          <div class="section-header">
+            <h2>Envelopes and goals</h2>
+            <span id="envelope-count" class="muted-line">0 active</span>
+          </div>
+          <div id="overview-envelopes" class="envelope-grid"></div>
+        </div>
+
+        <div class="activity-column">
+          <div class="section-header">
+            <h2>Recent activity</h2>
+            <button type="button" class="link-btn" data-tab="activity">View all</button>
+          </div>
+          <div id="overview-activity" class="activity-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Expenses View -->
+    <section id="view-expenses" class="view-section" hidden>
+      <div class="section-header">
+        <h2>Expenses</h2>
+        <button type="button" class="btn btn-secondary" data-new-kind="expense">New expense</button>
+      </div>
+      <div id="expenses-grid" class="envelope-grid"></div>
+    </section>
+
+    <!-- Goals View -->
+    <section id="view-goals" class="view-section" hidden>
+      <div class="section-header">
+        <h2>Goals</h2>
+        <button type="button" class="btn btn-secondary" data-new-kind="goal">New goal</button>
+      </div>
+      <div id="goals-grid" class="envelope-grid"></div>
+    </section>
+
+    <!-- Activity View -->
+    <section id="view-activity" class="view-section" hidden>
+      <div class="section-header">
+        <h2>Activity</h2>
+        <div class="filter-bar">
+          <input
+            type="search"
+            id="activity-search"
+            class="input"
+            placeholder="Search merchant or description"
+            aria-label="Search transactions"
+          />
+          <select id="activity-envelope-filter" class="select" aria-label="Filter by envelope">
+            <option value="all">All envelopes</option>
+            <option value="unassigned">Safe-to-Spend (unassigned)</option>
+          </select>
+        </div>
+      </div>
+      <div id="full-activity" class="activity-list"></div>
+    </section>
+
+    <!-- Rules View -->
+    <section id="view-rules" class="view-section" hidden>
+      <div class="section-header">
+        <h2>Merchant rules</h2>
+        <p class="muted-line">New transactions automatically deduct from the matching envelope.</p>
+      </div>
+
+      <form id="rule-form" class="inline-form">
+        <select id="rule-match-type" class="select" required>
+          <option value="counterparty_name">Exact merchant name</option>
+          <option value="description_contains">Description contains</option>
+          <option value="counterparty_id">Mercury counterparty ID</option>
+        </select>
+        <input
+          type="text"
+          id="rule-match-value"
+          class="input"
+          placeholder="e.g. dillons"
+          required
+        />
+        <select id="rule-envelope-id" class="select" required></select>
+        <button type="submit" class="btn btn-primary">Add rule</button>
+      </form>
+
+      <div id="rules-list" class="rules-list"></div>
+    </section>
+  </main>
+
+  <!-- Transfer Modal (opened on drag-and-drop or Move money) -->
+  <dialog id="transfer-dialog" class="modal">
+    <form id="transfer-form" method="dialog" class="modal-body">
+      <div class="modal-header">
+        <h2 id="transfer-title">Move money</h2>
+        <button type="button" class="icon-close" data-close-modal aria-label="Close">&times;</button>
+      </div>
+
+      <div class="field-row">
+        <label class="field">
+          <span>From</span>
+          <select id="transfer-from" class="select" required></select>
+        </label>
+        <label class="field">
+          <span>To</span>
+          <select id="transfer-to" class="select" required></select>
+        </label>
+      </div>
+
+      <label class="field">
+        <span>Amount (USD)</span>
+        <input
+          type="number"
+          id="transfer-amount"
+          class="input input-large"
+          step="0.01"
+          min="0.01"
+          placeholder="0.00"
+          required
+        />
+      </label>
+
+      <div id="transfer-quick-picks" class="quick-picks"></div>
+
+      <label class="field">
+        <span>Note (optional)</span>
+        <input type="text" id="transfer-note" class="input" placeholder="e.g. Weekly grocery budget" />
+      </label>
+
+      <p id="transfer-preview" class="muted-line"></p>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+        <button type="submit" class="btn btn-primary">Transfer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Envelope Create/Edit Modal -->
+  <dialog id="envelope-dialog" class="modal">
+    <form id="envelope-form" method="dialog" class="modal-body">
+      <div class="modal-header">
+        <h2 id="envelope-modal-title">New envelope</h2>
+        <button type="button" class="icon-close" data-close-modal aria-label="Close">&times;</button>
+      </div>
+
+      <input type="hidden" id="env-id" />
+
+      <div class="field-row">
+        <label class="field">
+          <span>Name</span>
+          <input type="text" id="env-name" class="input" placeholder="e.g. Groceries" required />
+        </label>
+        <label class="field">
+          <span>Type</span>
+          <select id="env-kind" class="select">
+            <option value="expense">Expense</option>
+            <option value="goal">Goal</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="field-row">
+        <label class="field">
+          <span>Target amount (optional)</span>
+          <input type="number" id="env-target" class="input" step="0.01" min="0.01" placeholder="500.00" />
+        </label>
+        <label class="field">
+          <span>Target date (optional)</span>
+          <input type="date" id="env-target-date" class="input" />
+        </label>
+      </div>
+
+      <div class="field-row">
+        <label class="field" id="env-initial-wrap">
+          <span>Initial funding from Safe-to-Spend</span>
+          <input type="number" id="env-initial" class="input" step="0.01" min="0" placeholder="0.00" />
+        </label>
+        <label class="field">
+          <span>Accent color</span>
+          <input type="color" id="env-color" class="color-input" value="#0d7a6f" />
+        </label>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" id="btn-archive-envelope" class="btn btn-danger" hidden>Archive</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+        <button type="submit" class="btn btn-primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Drip Schedule Modal -->
+  <dialog id="schedule-dialog" class="modal">
+    <form id="schedule-form" method="dialog" class="modal-body">
+      <div class="modal-header">
+        <h2 id="schedule-modal-title">Auto-fund schedule</h2>
+        <button type="button" class="icon-close" data-close-modal aria-label="Close">&times;</button>
+      </div>
+
+      <input type="hidden" id="sched-envelope-id" />
+      <input type="hidden" id="sched-id" />
+
+      <div class="field-row">
+        <label class="field">
+          <span>Funding style</span>
+          <select id="sched-mode" class="select">
+            <option value="target_date">Reach target by date</option>
+            <option value="fixed_amount">Fixed amount per period</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Cadence</span>
+          <select id="sched-cadence" class="select">
+            <option value="daily">Every day</option>
+            <option value="weekly">Every week</option>
+            <option value="biweekly">Every 2 weeks (paycheck)</option>
+            <option value="semimonthly">1st and 15th (paycheck)</option>
+            <option value="monthly">Every month</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="sched-target-fields" class="field-row">
+        <label class="field">
+          <span>Target amount (USD)</span>
+          <input type="number" id="sched-target-amount" class="input" step="0.01" min="0.01" placeholder="500.00" />
+        </label>
+        <label class="field">
+          <span>Target date</span>
+          <input type="date" id="sched-target-date" class="input" />
+        </label>
+      </div>
+
+      <div id="sched-fixed-fields" class="field-row" hidden>
+        <label class="field">
+          <span>Amount per period (USD)</span>
+          <input type="number" id="sched-fixed-amount" class="input" step="0.01" min="0.01" placeholder="50.00" />
+        </label>
+        <label class="field">
+          <span>Cap at target (optional)</span>
+          <input type="number" id="sched-fixed-cap" class="input" step="0.01" min="0.01" placeholder="500.00" />
+        </label>
+      </div>
+
+      <div class="field-row">
+        <label class="field">
+          <span>Start / anchor date</span>
+          <input type="date" id="sched-anchor-date" class="input" required />
+        </label>
+        <label class="field checkbox-field">
+          <input type="checkbox" id="sched-active" checked />
+          <span>Schedule active</span>
+        </label>
+      </div>
+
+      <p id="sched-preview" class="schedule-preview"></p>
+
+      <div class="modal-footer">
+        <button type="button" id="btn-delete-schedule" class="btn btn-danger" hidden>Remove schedule</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+        <button type="submit" class="btn btn-primary">Save schedule</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

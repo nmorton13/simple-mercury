@@ -1,0 +1,13 @@
+# Copy to .dev.vars for local wrangler dev (never commit .dev.vars or .env)
+MERCURY_API_TOKEN=secret-token:mercury_production_replace_me
+
+# Local development only — NEVER set DEV_AUTH_BYPASS=true in production
+DEV_AUTH_BYPASS=true
+
+# Production Cloudflare Access settings (set as Worker secrets / vars in production)
+# ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+# ACCESS_AUD=your-access-application-aud
+# OWNER_EMAIL=you@example.com
+
+# Production Mercury webhook signing secret (Milestone 4)
+# MERCURY_WEBHOOK_SECRET=whsec_replace_me
