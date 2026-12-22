@@ -113,6 +113,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
         color?: string;
         target_cents?: number | null;
         target_date?: string | null;
+        due_day?: number | null;
         initial_amount_cents?: number;
       }>(request);
       const created = await createEnvelope(env.DB, body);
@@ -129,6 +130,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
           color?: string;
           target_cents?: number | null;
           target_date?: string | null;
+          due_day?: number | null;
         }>(request);
         const updated = await updateEnvelope(env.DB, id, body);
         if (!updated) return jsonResponse({ error: "Envelope not found." }, 404);

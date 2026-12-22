@@ -41,6 +41,7 @@
             <p id="menu-sync-status" class="menu-note">Not synced yet</p>
             <button type="button" id="btn-sync">Sync Mercury</button>
             <button type="button" id="btn-run-drips">Run auto-funding now</button>
+            <button type="button" id="btn-calendar">Due date calendar</button>
             <button type="button" id="btn-math">How Safe-to-Spend is calculated</button>
             <a href="#rules">Merchant rules</a>
           </div>
@@ -157,6 +158,17 @@
     </div>
   </dialog>
 
+  <!-- Everything due, month by month -->
+  <dialog id="calendar-dialog" class="modal" aria-labelledby="calendar-title">
+    <div class="modal-body">
+      <div class="modal-header">
+        <h2 id="calendar-title">Due dates</h2>
+        <button type="button" class="icon-close" data-close-modal aria-label="Close">&times;</button>
+      </div>
+      <div id="calendar-view" class="calendar"></div>
+    </div>
+  </dialog>
+
   <!-- Safe-to-Spend math -->
   <dialog id="math-dialog" class="modal" aria-labelledby="math-title">
     <div class="modal-body">
@@ -253,6 +265,15 @@
       </div>
 
       <p class="muted-line">Add a date if you're saving toward something. Leave it blank for everyday money like groceries.</p>
+
+      <div class="due-field">
+        <label class="due-toggle">
+          <input type="checkbox" id="env-has-due" />
+          <svg class="due-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2.5" /><path d="M3 10h18M8 2.5v4M16 2.5v4" /></svg>
+          <span id="env-due-label">Due every month</span>
+        </label>
+        <div id="env-calendar" class="calendar" hidden></div>
+      </div>
 
       <div class="field-row">
         <label class="field" id="env-initial-wrap">

@@ -16,7 +16,8 @@ SimpleMercury is an independent project and isn't affiliated with Mercury.
 - **Safe-to-Spend:** Your available Checking balance, minus money set aside in goals and anything you still need to move to Savings. Pending purchases count right away; pending deposits are shown separately until they settle.
 - **Goals:** Every pot of money is a goal. **Everyday** goals, like groceries, have no deadline and leftovers build up. **Saving toward** goals have a target date. **Protected in Savings** goals are backed by your Mercury Savings account.
 - **Move money:** Drag Safe-to-Spend onto a goal, or one goal onto another. On a phone, use **Move money** or **Add money**.
-- **Auto-fund:** Fill a goal by a target date or by a fixed amount, on a daily, weekly, every-two-weeks, twice-monthly, or monthly schedule.
+- **Auto-fund:** Fill a goal by a target date or by a fixed amount, on a daily, weekly, every-two-weeks, twice-monthly, or monthly schedule. New goals offer this as soon as you create them.
+- **Due dates:** Mark a goal as due on a day of the month, like a water bill on the 5th. The goal shows its next due date, and one calendar shows everything due.
 - **Choose a goal:** Unsorted purchases show a **Choose goal** button. You can have a merchant always go to the same goal, or leave a purchase in Safe-to-Spend.
 - **Needs attention:** The home screen lists overspent goals, transfers to make in Mercury, skipped auto-funding, out-of-date balances, and recent purchases that need a goal.
 - **Stays current:** Syncs daily, on demand, and through Mercury webhooks if you set them up.
@@ -130,6 +131,8 @@ Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu t
 2. Apply `migrations/0002_integrity.sql` via the migration command for the intended environment, then update the Worker. Do not run the old Worker against the migrated database. Duplicate primary account roles must be resolved before migration; if an envelope has duplicate schedules only the most recently edited is retained as current. Existing cross-pool automatic assignments are cleared. Check those envelopes after upgrade.
 3. Choose **Sync Mercury** from the **⋯** menu until the catch-up warning clears. Each pull processes one page of up to 25 events and up to 10 previously recorded pull resources requiring repair. After the last repair batch, one more clean pull is required to confirm balances. A missing referenced transaction stops the batch for review; do not manually advance the cursor. Compare balances and historical assignments with Mercury before relying on the result. Pre-upgrade manual clears were not distinguishable from never-assigned transactions; reapply intentional exceptions if needed.
 4. Test a signed delivery and a pull against a staging account before enabling production automation. The automated tests use synthetic Mercury responses, not a live contract. If a rollback is required, restore matching database and application versions together, accounting for any intervening budget edits.
+
+Later migrations, such as `0003_due_day.sql`, only add columns. Apply them **before** deploying the new Worker: `npm run db:migrate:remote`, then `npm run deploy`.
 
 ## When the app says "Sync needed"
 

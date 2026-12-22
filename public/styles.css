@@ -451,6 +451,188 @@ button, input, select {
   color: var(--text-muted);
 }
 
+/* Due dates */
+.goal-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+}
+
+.due-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.due-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.due-link {
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.due-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.due-toggle input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.due-toggle .due-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.due-field .calendar {
+  margin-top: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.cal-head button {
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  color: var(--accent);
+  font-size: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.cal-head button:hover,
+button.cal-day:hover {
+  background: var(--surface-subtle);
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  text-align: center;
+}
+
+.cal-weekday {
+  padding: 4px 0;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+.cal-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: none;
+  font-size: var(--text-sm);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+button.cal-day {
+  cursor: pointer;
+}
+
+.cal-day.is-today {
+  border-color: var(--border-strong);
+  font-weight: 700;
+}
+
+.cal-day.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 700;
+}
+
+.cal-dots {
+  display: flex;
+  gap: 3px;
+  height: 6px;
+}
+
+.calendar i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.cal-list {
+  margin: 8px 0 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+}
+
+.cal-list li:not(:has(a)),
+.cal-list a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 6px;
+  font-size: var(--text-sm);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.cal-list a {
+  min-height: 44px;
+  border-radius: 8px;
+}
+
+.cal-list a:hover {
+  background: var(--surface-subtle);
+}
+
+.cal-list i {
+  width: 9px;
+  height: 9px;
+}
+
+.cal-list .muted-line {
+  margin-left: auto;
+}
+
 .goal-setup {
   color: var(--accent);
   font-weight: 500;

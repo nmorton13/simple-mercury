@@ -53,6 +53,7 @@ const fields: Record<string, Validator> = {
   target_cents: nullable(cents),
   initial_amount_cents: (v) => v === 0 || cents(v),
   target_date: nullable(validBudgetDate),
+  due_day: nullable((v) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 31),
   anchor_date: validBudgetDate,
   active: bool,
   stop_at_target: bool,

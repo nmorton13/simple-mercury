@@ -1,5 +1,6 @@
 import { formatMoney, formatSignedMoney, dollarsToCents, formatShortDate, formatSyncTime, escapeHtml } from "./format.js";
 import { api } from "./api.js";
+import { daysInMonth, dueDayIn, dueInMonth, leadingBlanks, localToday, nextDueDate, shiftMonth, toIso } from "./calendar.js";
 import { attentionItems, canAssign, goalTarget, groupGoals, isSavingGoal, needsGoal, newScheduleDefaults } from "./goals.js";
 
 const SAFE_TO_SPEND_ID = "safe_to_spend";
@@ -227,7 +228,7 @@ function goalCard(goal) {
     <a class="goal-card" href="#goal-${escapeHtml(goal.id)}" draggable="true" data-goal-id="${escapeHtml(goal.id)}">
       <span class="goal-name">${escapeHtml(goal.name)}</span>
       <span class="goal-balance ${goal.balance_cents < 0 ? "is-negative" : ""}">${formatMoney(goal.balance_cents)}</span>
-      <span class="goal-detail">${goalDetail(goal)}</span>
+      <span class="goal-detail">${dueBadge(goal)}<span>${goalDetail(goal)}</span></span>
       ${progressBar(goal)}
     </a>`;
 }
@@ -291,6 +292,7 @@ function renderGoalPage() {
       <p>${escapeHtml(summary)}</p>
       ${progressBar(goal)}
       ${!showsProgress(goal) && target.cents ? `<p>Target ${formatMoney(target.cents)}</p>` : ""}
+      ${goal.due_day ? `<button type="button" class="due-link" data-goal-action="calendar">${dueBadge(goal)}</button>` : ""}
     </header>
     <div class="goal-actions">
       <button type="button" class="btn btn-primary" data-goal-action="add">Add money</button>
@@ -327,6 +329,10 @@ $("#view-goal").addEventListener("click", (ev) => {
   if (!goal) return;
   if (action === "add") openTransferModal(SAFE_TO_SPEND_ID, goal.id);
   if (action === "take") openTransferModal(goal.id, SAFE_TO_SPEND_ID);
+  if (action === "calendar") {
+    openMonth("calendar-view", goal.due_day);
+    $("#calendar-dialog").showModal();
+  }
   if (action === "edit") openEnvelopeModal(goal);
   if (action === "schedule") openScheduleModal(goal);
 });
@@ -524,6 +530,113 @@ function renderRules() {
     : `<div class="empty-state">No rules yet. Add one above, or tick "Always use the goal I pick" when you choose a goal for a purchase.</div>`;
 }
 
+/* Due dates: one calendar, used to pick a day in the goal form and to look at everything due. */
+const DUE_ICON = `<svg class="due-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2.5" /><path d="M3 10h18M8 2.5v4M16 2.5v4" /></svg>`;
+const calendars = {
+  "env-calendar": { year: 0, month: 0, picking: true, goalId: null, day: null },
+  "calendar-view": { year: 0, month: 0, picking: false },
+};
+
+function formatDay(iso) {
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+function dueText(dueDay) {
+  const today = localToday();
+  const next = nextDueDate(dueDay, today);
+  return next === today ? "Due today" : `Due ${formatDay(next)}`;
+}
+
+function dueBadge(goal) {
+  return goal.due_day ? `<span class="due-badge">${DUE_ICON}${dueText(goal.due_day)}</span>` : "";
+}
+
+function openMonth(id, dueDay) {
+  const [year, month] = (dueDay ? nextDueDate(dueDay, localToday()) : localToday()).split("-").map(Number);
+  Object.assign(calendars[id], { year, month });
+  renderCalendar(id);
+}
+
+function renderCalendar(id) {
+  const cal = calendars[id];
+  const { year, month } = cal;
+  let goals = getAllGoals();
+  if (cal.picking) {
+    // Show the goal being edited at its newly picked day, not its saved one.
+    const name = $("#env-name").value.trim() || "This goal";
+    goals = goals.filter((g) => g.id !== cal.goalId);
+    if (cal.day) goals.push({ id: "", name, color: $("#env-color").value, due_day: cal.day });
+  }
+  const due = dueInMonth(goals, year, month);
+  const selected = cal.picking && cal.day ? dueDayIn(year, month, cal.day) : null;
+  const today = localToday();
+  const title = new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+
+  const cells = Array.from({ length: daysInMonth(year, month) }, (_, i) => {
+    const day = i + 1;
+    const here = due.filter((d) => d.day === day);
+    const classes = `cal-day ${toIso(year, month, day) === today ? "is-today" : ""} ${day === selected ? "is-selected" : ""}`;
+    const dots = here.slice(0, 3).map((d) => `<i style="background: ${escapeHtml(d.goal.color)}"></i>`).join("");
+    const inner = `<span>${day}</span><span class="cal-dots" aria-hidden="true">${dots}</span>`;
+    if (!cal.picking) return `<span class="${classes}">${inner}</span>`;
+    const label = `${formatDay(toIso(year, month, day))}${here.length ? `, due: ${here.map((d) => d.goal.name).join(", ")}` : ""}`;
+    return `<button type="button" class="${classes}" data-cal-day="${day}" aria-pressed="${day === selected}" aria-label="${escapeHtml(label)}">${inner}</button>`;
+  }).join("");
+
+  const list = due
+    .map(({ day, goal }) => {
+      const inner = `<i style="background: ${escapeHtml(goal.color)}"></i><span>${escapeHtml(goal.name)}</span><span class="muted-line">${formatDay(toIso(year, month, day))}</span>`;
+      return cal.picking ? `<li>${inner}</li>` : `<li><a href="#goal-${escapeHtml(goal.id)}">${inner}</a></li>`;
+    })
+    .join("");
+
+  $(`#${id}`).innerHTML = `
+    <div class="cal-head">
+      <button type="button" data-cal-move="-1" aria-label="Previous month">&lsaquo;</button>
+      <strong aria-live="polite">${title}</strong>
+      <button type="button" data-cal-move="1" aria-label="Next month">&rsaquo;</button>
+    </div>
+    <div class="cal-grid">
+      ${["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((d) => `<span class="cal-weekday" aria-hidden="true">${d}</span>`).join("")}
+      ${"<span></span>".repeat(leadingBlanks(year, month))}${cells}
+    </div>
+    ${list ? `<ul class="cal-list">${list}</ul>` : `<p class="muted-line">${cal.picking ? "Pick the day it's due." : "Nothing has a due date yet. Edit a goal and tick Due every month."}</p>`}`;
+}
+
+function syncDueField() {
+  const cal = calendars["env-calendar"];
+  const on = $("#env-has-due").checked;
+  $("#env-calendar").hidden = !on;
+  $("#env-due-label").textContent = on && cal.day ? `Due every month · next ${formatDay(nextDueDate(cal.day, localToday()))}` : "Due every month";
+  $("#env-has-due").setCustomValidity(on && !cal.day ? "Pick the day it's due, or untick this." : "");
+}
+
+document.addEventListener("click", (ev) => {
+  const target = ev.target.closest("[data-cal-move], [data-cal-day]");
+  const id = target?.closest(".calendar")?.id;
+  if (!id) return;
+  const cal = calendars[id];
+  const { calMove, calDay } = target.dataset;
+  if (calMove) Object.assign(cal, shiftMonth(cal, Number(calMove)));
+  if (calDay) cal.day = Number(calDay);
+  renderCalendar(id);
+  if (calDay) syncDueField();
+  // Redrawing replaced the button that was pressed; keep keyboard focus on its replacement.
+  $(`#${id} ${calMove ? `[data-cal-move="${calMove}"]` : `[data-cal-day="${calDay}"]`}`).focus();
+});
+
+$("#env-has-due").addEventListener("change", () => {
+  if ($("#env-has-due").checked) openMonth("env-calendar", calendars["env-calendar"].day);
+  syncDueField();
+});
+$("#btn-calendar").addEventListener("click", () => {
+  openMonth("calendar-view");
+  $("#calendar-dialog").showModal();
+});
+$("#calendar-view").addEventListener("click", (ev) => {
+  if (ev.target.closest("a")) $("#calendar-dialog").close();
+});
+
 /* Modals */
 function openTransferModal(defaultFrom = SAFE_TO_SPEND_ID, defaultTo = "") {
   const envelopes = state.dashboard?.envelopes || [];
@@ -638,6 +751,10 @@ function openEnvelopeModal(goal) {
   $("#env-initial-wrap").hidden = Boolean(goal);
   $("#env-color").value = goal?.color || "#0d7a6f";
   $("#btn-archive-envelope").hidden = !goal;
+  Object.assign(calendars["env-calendar"], { goalId: goal?.id || null, day: goal?.due_day || null });
+  $("#env-has-due").checked = Boolean(goal?.due_day);
+  if (goal?.due_day) openMonth("env-calendar", goal.due_day);
+  syncDueField();
   $("#envelope-dialog").showModal();
   $("#env-name").focus();
 }
@@ -851,6 +968,7 @@ $("#envelope-form").addEventListener("submit", async (ev) => {
     color: $("#env-color").value,
     target_cents: targetVal ? dollarsToCents(targetVal) : null,
     target_date: $("#env-target-date").value || null,
+    due_day: $("#env-has-due").checked ? calendars["env-calendar"].day : null,
   };
   if (!id && initialVal) {
     payload.initial_amount_cents = dollarsToCents(initialVal);

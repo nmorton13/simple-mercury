@@ -197,6 +197,7 @@ type EnvelopeInput = {
   color?: string;
   target_cents?: number | null;
   target_date?: string | null;
+  due_day?: number | null;
   initial_amount_cents?: number;
 };
 
@@ -228,8 +229,8 @@ async function prepareEnvelope(db: D1Database, input: EnvelopeInput) {
     db
       .prepare(
         `INSERT INTO envelopes (
-          id, account_role, kind, name, color, target_cents, target_date, sort_order, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, account_role, kind, name, color, target_cents, target_date, due_day, sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -239,6 +240,7 @@ async function prepareEnvelope(db: D1Database, input: EnvelopeInput) {
         color,
         targetCents,
         input.target_date?.trim() || null,
+        input.due_day ?? null,
         (maxSort?.m ?? -1) + 1,
         nowIso,
         nowIso,
@@ -280,6 +282,7 @@ export async function updateEnvelope(
     color?: string;
     target_cents?: number | null;
     target_date?: string | null;
+    due_day?: number | null;
   },
 ): Promise<boolean> {
   const revision = await readRevision(db);
@@ -294,7 +297,7 @@ export async function updateEnvelope(
     db
       .prepare(
         `UPDATE envelopes
-       SET name = ?, kind = ?, color = ?, target_cents = ?, target_date = ?, updated_at = ?
+       SET name = ?, kind = ?, color = ?, target_cents = ?, target_date = ?, due_day = ?, updated_at = ?
        WHERE id = ?`,
       )
       .bind(
@@ -303,6 +306,7 @@ export async function updateEnvelope(
         input.color?.trim() || existing.color,
         input.target_cents !== undefined ? input.target_cents : existing.target_cents,
         input.target_date !== undefined ? input.target_date : existing.target_date,
+        input.due_day !== undefined ? input.due_day : existing.due_day,
         nowIso,
         id,
       ),

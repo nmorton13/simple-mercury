@@ -11,7 +11,7 @@ import worker from "../src/index.ts";
 function database() {
   const sql = new DatabaseSync(":memory:");
   sql.exec("PRAGMA foreign_keys=ON");
-  for (const file of ["0001_initial", "0002_integrity"])
+  for (const file of ["0001_initial", "0002_integrity", "0003_due_day"])
     sql.exec(readFileSync(`migrations/${file}.sql`, "utf8"));
   return {
     prepare(query) {
@@ -428,4 +428,39 @@ it("rejects impossible and out-of-range dates in the schedule service", async ()
       }),
     ).rejects.toThrow(/anchor date/);
   }
+});
+
+describe("monthly due day", () => {
+  const send = (db, method, path, body) =>
+    worker.fetch(
+      new Request(`http://localhost${path}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      { DB: db, DEV_AUTH_BYPASS: "true" },
+    );
+  const dueDay = async (db, id) =>
+    (await budget.getDashboardData(db)).envelopes.find((e) => e.id === id).due_day;
+
+  it("saves, keeps through unrelated edits, changes and clears", async () => {
+    const { db } = await fixture();
+    const { id } = await (await send(db, "POST", "/api/envelopes", { name: "Water", due_day: 5 })).json();
+    expect(await dueDay(db, id)).toBe(5);
+    await send(db, "PATCH", `/api/envelopes/${id}`, { name: "Water bill" });
+    expect(await dueDay(db, id)).toBe(5);
+    await send(db, "PATCH", `/api/envelopes/${id}`, { due_day: 31 });
+    expect(await dueDay(db, id)).toBe(31);
+    await send(db, "PATCH", `/api/envelopes/${id}`, { due_day: null });
+    expect(await dueDay(db, id)).toBeNull();
+  });
+
+  it("rejects days that don't exist, in the API and the database", async () => {
+    const { db, id } = await fixture();
+    for (const due_day of [0, 32, 5.5, "5"]) {
+      expect((await send(db, "PATCH", `/api/envelopes/${id}`, { due_day })).status).toBe(400);
+    }
+    await expect(budget.updateEnvelope(db, id, { due_day: 32 })).rejects.toThrow();
+    expect(await dueDay(db, id)).toBeNull();
+  });
 });

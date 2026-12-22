@@ -26,6 +26,7 @@ export interface EnvelopeRow {
   icon: string | null;
   target_cents: number | null;
   target_date: string | null;
+  due_day: number | null;
   sort_order: number;
   archived_at: string | null;
   created_at: string;
