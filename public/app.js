@@ -1,4 +1,4 @@
-import { formatMoney, formatSignedMoney, dollarsToCents, formatShortDate, formatSyncTime, escapeHtml } from "./format.js";
+import { formatMoney, formatSignedMoney, dollarsToCents, formatShortDate, formatSyncTime, syncNotice, escapeHtml } from "./format.js";
 import { activityQuery, isFiltered } from "./activity.js";
 import { api } from "./api.js";
 import { daysInMonth, dueDayIn, dueInMonth, leadingBlanks, localToday, nextDueDate, shiftMonth, toIso } from "./calendar.js";
@@ -106,14 +106,13 @@ function renderBalance(d) {
   const fresh = Boolean(d.sync?.fresh);
   $("#btn-run-drips").disabled = !fresh;
 
-  const syncText = d.sync?.last_sync_error
-    ? "Sync error"
+  const notice = syncNotice(d.sync, (d.accounts || []).length > 0);
+  const syncText = notice
+    ? notice.status
     : (fresh || !d.sync?.last_full_sync_at ? "" : "Out of date · ") + formatSyncTime(d.sync?.last_full_sync_at);
   $("#sync-status").textContent = syncText;
   $("#menu-sync-status").textContent = syncText;
-  if (d.sync?.last_sync_error) {
-    showBanner(`Last Mercury sync failed: ${d.sync.last_sync_error}`, "error");
-  }
+  if (notice) showBanner(notice.text, notice.type);
 
   const stsText = fresh ? formatMoney(sts.safe_to_spend_cents) : "Sync needed";
   $("#sts-amount").textContent = stsText;

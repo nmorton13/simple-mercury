@@ -27,6 +27,19 @@ export function formatShortDate(iso) {
   return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
+/** What to tell someone about an unfinished sync. A new install or a catch-up isn't a failure. */
+export function syncNotice(sync, hasAccounts) {
+  const error = sync?.last_sync_error;
+  if (!sync?.last_full_sync_at && !hasAccounts && (!error || /after upgrade/.test(error))) {
+    return { status: "Not synced yet", type: "info", text: "Welcome! Choose Sync Mercury from the ⋯ menu to pull in your accounts." };
+  }
+  if (!error) return null;
+  if (error.startsWith("Catching up")) {
+    return { status: "Catching up", type: "info", text: "Still catching up on your Mercury history. Choose Sync Mercury again to continue." };
+  }
+  return { status: "Sync error", type: "error", text: `Last Mercury sync failed: ${error}` };
+}
+
 export function formatSyncTime(iso) {
   if (!iso) return "Not synced yet";
   const dt = new Date(iso);

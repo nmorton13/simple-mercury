@@ -23,15 +23,32 @@ SimpleMercury is an independent project and isn't affiliated with Mercury.
 - **Choose a goal:** Unsorted purchases show a **Choose goal** button. You can have a merchant always go to the same goal, or leave a purchase in Safe-to-Spend.
 - **Activity:** Search your full history, filter it by goal, date, or money in and out, and see the total for whatever you picked.
 - **Needs attention:** The home screen lists overspent goals, transfers to make in Mercury, skipped auto-funding, out-of-date balances, and recent purchases that need a goal.
-- **Stays current:** Syncs daily and on demand. Set up the optional **Mercury webhook** and Mercury also tells the app about each transaction as it happens, so purchases show up without waiting for a sync.
+- **Stays current:** On Cloudflare, syncs daily and on demand (at home, you sync it yourself). Set up the optional **Mercury webhook** and Mercury also tells the app about each transaction as it happens, so purchases show up without waiting for a sync.
 - **Works on your phone:** Add it to your home screen to use it like an app.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the balances are calculated, how data flows, and the security model.
 
+## Two ways to host it yourself
+
+There's no SimpleMercury service to sign up for. You run your own copy, and your budget stays in your own database.
+
+- **On Cloudflare:** works on your phone and for two people, and syncs every day. See [Deploying to Cloudflare](#deploying-to-cloudflare).
+- **On a computer you own:** start with the [Local Quickstart](#local-quickstart). **Syncing is manual here:** the app doesn't sync or auto-fund by itself, so use **Sync Mercury** and **Run auto-funding now** in the **⋯** menu. Your budget lives in the `.wrangler` folder, so back it up.
+
+To reach a home copy from your phone, it works with **Tailscale Serve**, including people you've invited to your tailnet. In `.dev.vars`, remove `DEV_AUTH_BYPASS` and add:
+
+```dotenv
+TAILSCALE_HOST=my-mac.tail1234.ts.net
+# Tailscale logins to let in
+ALLOWED_EMAILS=you@example.com,partner@example.com
+```
+
+Then run `npm run dev -- --ip 127.0.0.1` (keep the `--ip` part, so Tailscale is the only way in) and `tailscale serve --bg 8787`. A **Cloudflare Tunnel** with Cloudflare Access should work too, but is untested.
+
 ## Prerequisites
 - **Node.js 22.13+ (22.x) or 24 LTS** and `npm`
 - A **Mercury Bank** account with a **Read-Only** API token (Mercury Dashboard → **Settings → API** → create a Read-Only token; tokens begin with `secret-token:`)
-- A **Cloudflare** account with a custom domain zone if you want to deploy behind Cloudflare Access (Cloudflare's free tier covers Workers, D1, Cron Triggers, and Access for one or two people)
+- To host it on Cloudflare: a **Cloudflare** account with a custom domain (Cloudflare's free tier covers Workers, D1, Cron Triggers, and Access for one or two people)
 
 ## Local Quickstart
 
@@ -56,10 +73,9 @@ MERCURY_API_TOKEN=secret-token:mercury_production_your_token_here
 DEV_AUTH_BYPASS=true
 ```
 
-Generate Worker types and apply the local D1 migration:
+Set up the local database:
 
 ```bash
-npm run types
 npm run db:migrate:local
 ```
 
@@ -76,7 +92,7 @@ Start the local Worker (defaults to `http://localhost:8787`):
 npm run dev
 ```
 
-Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu to pull your Checking and Savings accounts and recent transactions.
+Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu to pull your Checking and Savings accounts and recent transactions. The first sync can take several tries: keep choosing **Sync Mercury** until Safe-to-Spend appears.
 
 ## Deploying to Cloudflare
 
@@ -94,20 +110,25 @@ Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu t
    cp wrangler.prod.example.jsonc wrangler.prod.jsonc
    ```
 
-3. Create the remote D1 database, copy its `database_id` and your custom domain (e.g., `budget.example.com`) into `wrangler.prod.jsonc`, and apply remote migrations:
+3. Create the database. Keep this name, since the config and scripts use it:
 
    ```bash
    npx wrangler d1 create simple-mercury-db
+   ```
+
+   Put the `database_id` it prints, and your custom domain (e.g., `budget.example.com`), into `wrangler.prod.jsonc`. Then set up the tables:
+
+   ```bash
    npm run db:migrate:remote
    ```
 
    Keep `"workers_dev": false` and `"preview_urls": false` in `wrangler.prod.jsonc` so all traffic goes strictly through your Access-protected custom domain with no `*.workers.dev` exposure.
 
 4. Create two **Cloudflare Access** self-hosted applications (Zero Trust → Access → Applications):
-   - **Main app (`budget.example.com`):** Allow policy restricted to your email(s) (one-time code sign-in). Note the generated **Application Audience (AUD) Tag**.
+   - **Main app (`budget.example.com`):** Allow policy restricted to your email(s) (one-time code sign-in). Note its **Application Audience (AUD) Tag** and your Zero Trust **team domain**, such as `your-team.cloudflareaccess.com`.
    - **Bypass app (`budget.example.com/health` and `budget.example.com/webhooks/mercury`):** Bypass policy for `Everyone` so health checks and HMAC-signed Mercury webhooks reach the Worker.
 
-5. Deploy the Worker and set production secrets (do **not** set `DEV_AUTH_BYPASS` in production; authentication fails closed whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is configured; `OWNER_EMAIL` or `ALLOWED_EMAILS` accepts a single email or a comma-separated list, so two people can share one budget):
+5. Deploy the Worker and set production secrets. For `ACCESS_TEAM_DOMAIN`, enter the full `your-team.cloudflareaccess.com` (do **not** set `DEV_AUTH_BYPASS` in production; authentication fails closed whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is configured; `OWNER_EMAIL` or `ALLOWED_EMAILS` accepts a single email or a comma-separated list, so two people can share one budget):
 
    ```bash
    npm run deploy
@@ -118,7 +139,7 @@ Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu t
    ```
 
 6. Optional: register a **Mercury Webhook** so purchases show up without waiting for a sync (Mercury Dashboard → **Settings → Webhooks**):
-   - Destination URL: `https://<your-custom-domain>/webhooks/mercury`
+   - Destination URL: `https://budget.example.com/webhooks/mercury`
    - Recommended event types: `transaction.created`, `transaction.updated`, `checkingAccount.balance.updated`, `savingsAccount.balance.updated`
    - Copy the signing secret (Mercury displays it once) and store it in Cloudflare:
 
@@ -126,20 +147,15 @@ Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu t
    npx wrangler secret put MERCURY_WEBHOOK_SECRET -c wrangler.prod.jsonc
    ```
 
-7. Open `https://<your-custom-domain>`, sign in with your Cloudflare Access email code, choose **Sync Mercury** from the **⋯** menu, and optionally tap **Add to Home Screen** on your phone.
+7. Open `https://budget.example.com`, sign in with your Cloudflare Access email code, and choose **Sync Mercury** from the **⋯** menu. The first sync can take several tries: keep choosing **Sync Mercury** until Safe-to-Spend appears. On your phone, tap **Add to Home Screen** to use it like an app.
 
-## Upgrading an existing installation
+## Upgrading
 
-1. Take a D1 backup or record a Time Travel recovery point. Confirm `OWNER_EMAIL` or `ALLOWED_EMAILS` is populated and the Access issuer matches `https://<ACCESS_TEAM_DOMAIN>`. Plan a maintenance window: old Workers do not participate in the new revision guard.
-2. Apply `migrations/0002_integrity.sql` via the migration command for the intended environment, then update the Worker. Do not run the old Worker against the migrated database. Duplicate primary account roles must be resolved before migration; if an envelope has duplicate schedules only the most recently edited is retained as current. Existing cross-pool automatic assignments are cleared. Check those envelopes after upgrade.
-3. Choose **Sync Mercury** from the **⋯** menu until the catch-up warning clears. Each pull processes one page of up to 25 events and up to 10 previously recorded pull resources requiring repair. After the last repair batch, one more clean pull is required to confirm balances. A missing referenced transaction stops the batch for review; do not manually advance the cursor. Compare balances and historical assignments with Mercury before relying on the result. Pre-upgrade manual clears were not distinguishable from never-assigned transactions; reapply intentional exceptions if needed.
-4. Test a signed delivery and a pull against a staging account before enabling production automation. The automated tests use synthetic Mercury responses, not a live contract. If a rollback is required, restore matching database and application versions together, accounting for any intervening budget edits.
-
-Later migrations, such as `0003_due_day.sql`, only add columns. Apply them **before** deploying the new Worker: `npm run db:migrate:remote`, then `npm run deploy`.
+Run `npm run db:migrate:remote`, then `npm run deploy`. If you installed before `0002_integrity.sql`, read [Upgrading from the first version](ARCHITECTURE.md#upgrading-from-the-first-version) first.
 
 ## When the app says "Sync needed"
 
-The app is holding back Safe-to-Spend because its balances may be wrong. Choose **Sync Mercury** from the **⋯** menu. Auto-funding is blocked on sync errors, incomplete catch-up, an unconfirmed Checking movement, or a full sync older than 25 hours. Cron also requires a successful full sync in the same invocation. Webhooks do not renew the full-sync timestamp. A matching update can reconcile the difference; otherwise a stable full sync after five minutes can confirm an unmatched movement (for example, a bank hold). Always check Mercury itself when the two disagree.
+The app hides Safe-to-Spend and pauses auto-funding when its balances might be wrong, or when it's been more than 25 hours since the last full sync. Choose **Sync Mercury** from the **⋯** menu. If that doesn't clear it, wait five minutes and sync again: a bank hold can take a second look to confirm. If the app and Mercury ever disagree, trust Mercury.
 
 ## License
 

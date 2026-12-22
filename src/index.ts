@@ -35,6 +35,7 @@ export interface WorkerEnv extends Env {
   ACCESS_AUD?: string;
   OWNER_EMAIL?: string;
   ALLOWED_EMAILS?: string;
+  TAILSCALE_HOST?: string;
 }
 
 const SECURITY_HEADERS: Record<string, string> = {

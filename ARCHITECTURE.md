@@ -35,17 +35,19 @@ flowchart LR
 
 ### Read Paths
 - `GET /api/dashboard` — Reads Checking/Savings accounts, computes envelope balances and Safe-to-Spend from D1 ledger + eligible transactions, returns sync metadata.
-- `GET /api/transactions` — Reads filtered/paginated `mercury_transactions` joined with envelope labels. Filters: `search`, `envelope_id`, `account_role`, `needs_goal=1`, `direction=in|out`, and `since`/`until` on the posted date (created date until posted). `summary=1` adds a count and totals for every match, leaving out failed transactions, pending deposits, and internal transfers.
+- `GET /api/transactions` — Reads filtered/paginated `mercury_transactions` joined with envelope labels. Filters: `search`, `envelope_id`, `account_role`, `needs_goal=1`, `direction=in|out`, and `since`/`until` on the posted date (created date until posted). `summary=1` adds a count of every match, plus money totals that leave out failed and cancelled transactions, pending deposits, and internal transfers.
 - `GET /api/schedules`, `GET /api/rules` — Reads active drip schedules and merchant matching rules.
+- `GET /health` — Public liveness check; returns no account data.
 
 ### Write Paths
 - `POST /api/sync` & Cron sync — Pulls Mercury accounts, incremental `/events` cursor, and hydrates new/changed transactions; applies deterministic merchant rules to unassigned transactions.
 - `POST /webhooks/mercury` — Acknowledges Mercury's empty unsigned reachability verification ping (`0` bytes, no signature) with `200` without touching D1 or Mercury; for all event payloads, verifies the HMAC-SHA256 signature + 5-minute replay window, hydrates the referenced transaction, and commits balances, transactions, and event receipt atomically via the shared reconciler.
-- `POST /api/envelopes`, `PATCH /api/envelopes/:id` — Creates or edits virtual envelopes.
+- `POST /api/envelopes`, `PATCH /api/envelopes/:id`, `DELETE /api/envelopes/:id` — Creates, edits, or archives virtual envelopes.
 - `POST /api/transfers` — Writes paired atomic `ledger_entries` (Safe-to-Spend ↔ Envelope or Envelope ↔ Envelope).
 - `PATCH /api/transactions/:id/envelope` — Sets `assignment_source = 'manual'` and optionally upserts a `merchant_rules` entry.
 - `POST /api/rules`, `DELETE /api/rules/:id` — Creates or deletes merchant matching rules.
-- `POST /api/schedules`, `POST /api/schedules/run`, Cron drips — Evaluates due schedules and writes idempotent `ledger_entries` keyed by `(schedule_id, run_key)`.
+- `POST /api/schedules`, `DELETE /api/schedules/:id` — Creates, updates, or archives a goal's auto-fund schedule.
+- `POST /api/schedules/run`, Cron drips — Evaluates due schedules and writes idempotent `ledger_entries` keyed by `(schedule_id, run_key)`.
 
 ### Lifecycle Cascades
 - **Archiving an envelope:** Computes its current balance; if positive, appends an `archive_release` ledger entry returning the balance to Safe-to-Spend, pauses any active `drip_schedules` on that envelope, disables `merchant_rules` pointing to it, and preserves historical `mercury_transactions` and `ledger_entries`.
@@ -54,6 +56,7 @@ flowchart LR
 
 ### Side Channels & Failure Modes
 - Unauthorized requests to UI or `/api/*` return `401`/`403` generically without leaking account data.
+- Without Access config, `TAILSCALE_HOST` accepts requests to that exact hostname whose `Tailscale-User-Login` is in `OWNER_EMAIL`/`ALLOWED_EMAILS`. Tailscale Serve sets that header and strips forged copies, but it is unsigned, so the app must listen on loopback only. Any Access setting disables this path. `DEV_AUTH_BYPASS` refuses requests that carry forwarding headers, so a tunnel can't expose it.
 - Invalid webhook signatures return `401` before parsing business logic.
 - Unreachable Mercury API during sync leaves existing D1 balances intact and surfaces `last_sync_error` in dashboard status rather than zeroing balances.
 
@@ -68,3 +71,13 @@ flowchart LR
 - The UI asks for a goal only when a Checking purchase has neither an `envelope_id` nor an `assignment_source`, so a deliberate Safe-to-Spend choice is not asked about again.
 - `envelopes.due_day` (1-31, optional) is a monthly reminder only. It never affects balances or auto-funding, and the app doesn't track whether a bill was paid. Days past the end of a month mean its last day, and the next date is worked out in the viewer's local time (`public/calendar.js`).
 - A new auto-fund starts as a fixed amount unless the goal has a target date. Saving a "reach target by date" schedule also writes that date to the goal, which moves it under "Saving toward"; clearing it takes an edit to both.
+- Auto-funding is blocked on sync errors, incomplete catch-up, an unconfirmed Checking movement, or a full sync older than 25 hours. Cron also requires a successful full sync in the same invocation. Webhooks do not renew the full-sync timestamp. A matching update can reconcile a discrepancy; otherwise a stable full sync after five minutes can confirm an unmatched movement, such as a bank hold.
+
+## Upgrading from the first version
+
+Only for installations made before `migrations/0002_integrity.sql`.
+
+1. Take a D1 backup or record a Time Travel recovery point. Confirm `OWNER_EMAIL` or `ALLOWED_EMAILS` is populated and the Access issuer matches `https://<ACCESS_TEAM_DOMAIN>`. Plan a maintenance window: old Workers do not participate in the new revision guard.
+2. Apply `migrations/0002_integrity.sql` via the migration command for the intended environment, then update the Worker. Do not run the old Worker against the migrated database. Duplicate primary account roles must be resolved before migration; if an envelope has duplicate schedules only the most recently edited is retained as current. Existing cross-pool automatic assignments are cleared. Check those envelopes after upgrade.
+3. Choose **Sync Mercury** from the **⋯** menu until the catch-up warning clears. Each pull processes one page of up to 25 events and up to 10 previously recorded pull resources requiring repair. After the last repair batch, one more clean pull is required to confirm balances. A missing referenced transaction stops the batch for review; do not manually advance the cursor. Compare balances and historical assignments with Mercury before relying on the result. Pre-upgrade manual clears were not distinguishable from never-assigned transactions; reapply intentional exceptions if needed.
+4. Test a signed delivery and a pull against a staging account before enabling production automation. The automated tests use synthetic Mercury responses, not a live contract. If a rollback is required, restore matching database and application versions together, accounting for any intervening budget edits.

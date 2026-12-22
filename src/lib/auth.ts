@@ -4,13 +4,15 @@ export interface AuthEnv {
   ACCESS_AUD?: string;
   OWNER_EMAIL?: string;
   ALLOWED_EMAILS?: string;
+  /** Self-hosting behind `tailscale serve`: this computer's name, e.g. my-mac.tail1234.ts.net. */
+  TAILSCALE_HOST?: string;
 }
 
 export interface AuthResult {
   ok: boolean;
   status: number;
   email?: string;
-  mode?: "dev_bypass" | "cloudflare_access";
+  mode?: "dev_bypass" | "cloudflare_access" | "tailscale";
   error?: string;
 }
 
@@ -63,18 +65,57 @@ async function fetchJwks(teamDomain: string, kid: string): Promise<JwkKey[]> {
   return keys;
 }
 
+function allowedEmails(env: AuthEnv): Set<string> {
+  return new Set(
+    [env.OWNER_EMAIL, env.ALLOWED_EMAILS]
+      .filter(Boolean)
+      .join(",")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+/**
+ * A tunnel or proxy on this computer can forward a remote visitor who claims to be asking for
+ * "localhost". Those requests carry forwarding headers, so they never get the local bypass.
+ */
+function cameThroughProxy(request: Request): boolean {
+  return ["X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "Tailscale-User-Login"].some((name) =>
+    request.headers.has(name),
+  );
+}
+
+/**
+ * Tailscale Serve replaces any Tailscale-User-Login a visitor sends with their real login, and
+ * leaves it off for Funnel (public) visitors. It isn't signed, so this is only safe while the app
+ * listens on this computer alone and Serve is the only way in.
+ */
+function authorizeTailscale(request: Request, env: AuthEnv): AuthResult {
+  const login = request.headers.get("Tailscale-User-Login")?.trim().toLowerCase();
+  if (!login) return { ok: false, status: 401, error: "Unauthorized" };
+  if (!allowedEmails(env).has(login)) return { ok: false, status: 403, error: "Forbidden" };
+  return { ok: true, status: 200, email: login, mode: "tailscale" };
+}
+
 /**
  * Verifies Cloudflare Access JWT on UI and /api/* requests.
  * Fails closed whenever ACCESS_TEAM_DOMAIN or ACCESS_AUD is configured.
- * Local dev bypass is allowed ONLY when DEV_AUTH_BYPASS === 'true' AND no Access config is present.
+ * Without Access config, two local options exist:
+ * - Tailscale Serve, when TAILSCALE_HOST is set: see authorizeTailscale.
+ * - DEV_AUTH_BYPASS === 'true', for requests made directly on this computer.
  */
 export async function authorizeRequest(request: Request, env: AuthEnv): Promise<AuthResult> {
   const hasAccessConfig = Boolean(env.ACCESS_TEAM_DOMAIN?.trim() || env.ACCESS_AUD?.trim());
 
   if (!hasAccessConfig) {
+    const hostname = new URL(request.url).hostname.toLowerCase();
+    const tailscaleHost = env.TAILSCALE_HOST?.trim().toLowerCase().replace(/\.$/, "");
+    if (tailscaleHost && hostname === tailscaleHost) return authorizeTailscale(request, env);
     if (
       env.DEV_AUTH_BYPASS === "true" &&
-      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(request.url).hostname)
+      ["localhost", "127.0.0.1", "[::1]"].includes(hostname) &&
+      !cameThroughProxy(request)
     ) {
       return { ok: true, status: 200, email: env.OWNER_EMAIL || "local-dev", mode: "dev_bypass" };
     }
@@ -157,15 +198,8 @@ export async function authorizeRequest(request: Request, env: AuthEnv): Promise<
       return { ok: false, status: 401, error: "Unauthorized" };
     }
 
-    const allowedRaw = [env.OWNER_EMAIL, env.ALLOWED_EMAILS].filter(Boolean).join(",");
-    const allowedEmails = new Set(
-      allowedRaw
-        .split(",")
-        .map((e) => e.trim().toLowerCase())
-        .filter(Boolean),
-    );
     const tokenEmail = payload.email?.trim().toLowerCase();
-    if (!tokenEmail || !allowedEmails.has(tokenEmail)) {
+    if (!tokenEmail || !allowedEmails(env).has(tokenEmail)) {
       return { ok: false, status: 403, error: "Forbidden" };
     }
 

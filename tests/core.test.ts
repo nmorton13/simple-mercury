@@ -312,6 +312,47 @@ describe("Auth and Mercury webhook HMAC verification", () => {
     expect(res.mode).toBe("dev_bypass");
   });
 
+  it("lets in only allowed Tailscale logins, only at the configured address", async () => {
+    const env = {
+      TAILSCALE_HOST: "my-mac.tail1234.ts.net",
+      OWNER_EMAIL: "owner@example.com",
+      ALLOWED_EMAILS: "partner@example.com",
+    };
+    const ask = (login: string | null, overrides = {}, host = "my-mac.tail1234.ts.net") =>
+      authorizeRequest(
+        new Request(`https://${host}/api/dashboard`, {
+          headers: login ? { "Tailscale-User-Login": login } : {},
+        }),
+        { ...env, ...overrides },
+      );
+    expect(await ask("Owner@example.com")).toMatchObject({
+      ok: true,
+      email: "owner@example.com",
+      mode: "tailscale",
+    });
+    expect((await ask("partner@example.com")).ok).toBe(true);
+    expect((await ask("stranger@example.com")).status).toBe(403);
+    expect((await ask(null)).status).toBe(401); // Funnel visitors have no login
+    expect((await ask(null, { DEV_AUTH_BYPASS: "true" })).ok).toBe(false);
+    expect((await ask("owner@example.com", {}, "other.tail1234.ts.net")).ok).toBe(false);
+    expect((await ask("owner@example.com", { TAILSCALE_HOST: undefined })).ok).toBe(false);
+    expect((await ask("owner@example.com", { OWNER_EMAIL: "", ALLOWED_EMAILS: "" })).ok).toBe(false);
+    // Cloudflare Access always wins: a Tailscale header can't stand in for its sign-in.
+    for (const access of [
+      { ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", ACCESS_AUD: "aud" },
+      { ACCESS_AUD: "aud" },
+    ]) {
+      expect((await ask("owner@example.com", access)).ok).toBe(false);
+    }
+  });
+
+  it("refuses the local bypass to visitors forwarded by a tunnel", async () => {
+    for (const header of ["X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "Tailscale-User-Login"]) {
+      const req = new Request("http://localhost:8787/api/dashboard", { headers: { [header]: "x" } });
+      expect((await authorizeRequest(req, { DEV_AUTH_BYPASS: "true" })).ok).toBe(false);
+    }
+  });
+
   it("verifies valid HMAC-SHA256 webhook signatures and rejects tampered payloads", async () => {
     const secret = "whsec_test_secret_123";
     const body = JSON.stringify({ id: "ev_1", resourceType: "transaction", resourceId: "tx_1" });

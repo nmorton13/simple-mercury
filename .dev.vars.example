@@ -11,5 +11,9 @@ DEV_AUTH_BYPASS=true
 # Optional comma-separated list of additional allowed emails (or pass comma-separated in OWNER_EMAIL):
 # ALLOWED_EMAILS=you@example.com,partner@example.com
 
-# Production Mercury webhook signing secret (Milestone 4)
+# Self-hosting at home with Tailscale Serve (leave the Access settings above unset).
+# Also set OWNER_EMAIL / ALLOWED_EMAILS to the Tailscale logins you want to let in.
+# TAILSCALE_HOST=my-mac.tail1234.ts.net
+
+# Production Mercury webhook signing secret
 # MERCURY_WEBHOOK_SECRET=whsec_replace_me
