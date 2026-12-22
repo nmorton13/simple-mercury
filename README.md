@@ -149,9 +149,9 @@ Open `http://localhost:8787` and choose **Sync Mercury** from the **⋯** menu t
 
 7. Open `https://budget.example.com`, sign in with your Cloudflare Access email code, and choose **Sync Mercury** from the **⋯** menu. The first sync can take several tries: keep choosing **Sync Mercury** until Safe-to-Spend appears. On your phone, tap **Add to Home Screen** to use it like an app.
 
-## Upgrading
+## Getting updates
 
-Run `npm run db:migrate:remote`, then `npm run deploy`. If you installed before `0002_integrity.sql`, read [Upgrading from the first version](ARCHITECTURE.md#upgrading-from-the-first-version) first.
+Run `git pull`, `npm install`, `npm run db:migrate:remote`, then `npm run deploy`. For a home copy, use `npm run db:migrate:local` and restart the app instead of the last two.
 
 ## When the app says "Sync needed"
 
