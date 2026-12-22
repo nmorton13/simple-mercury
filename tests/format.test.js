@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { syncNotice } from "../public/format.js";
+import { escapeHtml, syncNotice } from "../public/format.js";
+
+describe("escapeHtml", () => {
+  it("escapes HTML delimiters and both quote styles", () => {
+    expect(escapeHtml(`<a title="x" data-k='y'>&</a>`)).toBe(
+      "&lt;a title=&quot;x&quot; data-k=&#39;y&#39;&gt;&amp;&lt;/a&gt;",
+    );
+  });
+});
 
 describe("sync messages", () => {
   const upgrade = "Reconciliation required after upgrade.";

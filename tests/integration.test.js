@@ -547,3 +547,54 @@ describe("activity filters", () => {
     }
   });
 });
+
+describe("Tailscale Serve writes and CSRF checks", () => {
+  it("accepts same-origin HTTPS writes proxied over HTTP and rejects cross-origin or wrong-scheme origins", async () => {
+    const db = database();
+    const env = {
+      DB: db,
+      TAILSCALE_HOST: "my-mac.tail1234.ts.net",
+      OWNER_EMAIL: "owner@example.com",
+    };
+    const post = (headers) =>
+      worker.fetch(
+        new Request("http://my-mac.tail1234.ts.net/api/envelopes", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Tailscale-User-Login": "owner@example.com",
+            ...headers,
+          },
+          body: JSON.stringify({ name: "Groceries" }),
+        }),
+        env,
+      );
+
+    // Authorized browser write through Tailscale Serve (HTTPS Origin, local HTTP proxy)
+    const ok = await post({
+      Origin: "https://my-mac.tail1234.ts.net",
+      "Sec-Fetch-Site": "same-origin",
+    });
+    expect(ok.status).toBe(201);
+
+    // Cross-origin, downgraded HTTP Origin, cross-site fetch, and unauthorized login all fail
+    expect((await post({ Origin: "https://evil.example.com" })).status).toBe(403);
+    expect((await post({ Origin: "http://my-mac.tail1234.ts.net" })).status).toBe(403);
+    expect(
+      (
+        await post({
+          Origin: "https://my-mac.tail1234.ts.net",
+          "Sec-Fetch-Site": "cross-site",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await post({
+          "Tailscale-User-Login": "stranger@example.com",
+          Origin: "https://my-mac.tail1234.ts.net",
+        })
+      ).status,
+    ).toBe(403);
+  });
+});

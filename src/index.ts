@@ -1,6 +1,7 @@
 import { boundedBody, InputError, readJsonBody } from "./lib/validation.ts";
 import { isConflict } from "./lib/revision.ts";
 import { authorizeRequest, verifyMercuryWebhookSignatureDetailed } from "./lib/auth.ts";
+import type { AuthResult } from "./lib/auth.ts";
 import {
   archiveEnvelope,
   assignTransactionEnvelope,
@@ -80,14 +81,21 @@ async function dashboardResponse(db: D1Database) {
   return { ...data, safe_to_spend: { ...data.safe_to_spend, safe_to_spend_cents: null } };
 }
 
-async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Response> {
+async function handleApi(
+  request: Request,
+  env: WorkerEnv,
+  url: URL,
+  authMode?: AuthResult["mode"],
+): Promise<Response> {
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
+  // Tailscale Serve terminates HTTPS and forwards over local HTTP, so browsers send https:// Origin.
+  const expectedOrigin = authMode === "tailscale" ? `https://${url.host}` : url.origin;
   const origin = request.headers.get("Origin");
   if (
     method !== "GET" &&
-    ((origin && origin !== url.origin) || request.headers.get("Sec-Fetch-Site") === "cross-site")
+    ((origin && origin !== expectedOrigin) || request.headers.get("Sec-Fetch-Site") === "cross-site")
   ) {
     return jsonResponse({ error: "Forbidden" }, 403);
   }
@@ -374,7 +382,7 @@ export default {
     }
 
     if (url.pathname.startsWith("/api/")) {
-      return handleApi(request, env, url);
+      return handleApi(request, env, url, auth.mode);
     }
 
     const assetResponse = await env.ASSETS.fetch(request);
