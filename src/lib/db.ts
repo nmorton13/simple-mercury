@@ -471,6 +471,12 @@ export async function assignTransactionEnvelope(
   }
 
   if (input.envelope_id) {
+    if (txn.status === "cancelled" || txn.status === "failed") {
+      throw new Error("Cancelled or failed transactions cannot be assigned to an envelope.");
+    }
+    if (txn.status === "pending" && txn.amount_cents > 0) {
+      throw new Error("Pending deposits cannot be assigned until settled.");
+    }
     const env = await db
       .prepare("SELECT id, account_role FROM envelopes WHERE id = ? AND archived_at IS NULL")
       .bind(input.envelope_id)

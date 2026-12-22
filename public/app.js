@@ -94,13 +94,15 @@ async function refreshAll() {
 
 function setActiveTab(tab) {
   state.activeTab = tab;
-  document.querySelectorAll(".nav-tab").forEach((btn) => {
+  document.body.dataset.tab = tab;
+  document.querySelectorAll(".nav-tab, .bottom-nav-item").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.tab === tab);
   });
   ["overview", "expenses", "goals", "activity", "rules"].forEach((id) => {
     const sec = $(`#view-${id}`);
     if (sec) sec.hidden = id !== tab;
   });
+  window.scrollTo({ top: 0, behavior: "instant" });
 }
 
 function getEnvelopeById(id) {
@@ -320,6 +322,10 @@ function renderActivityList(container, txns) {
       const prompt = state.pendingRulePrompts.get(t.id);
 
       const isCheckingTxn = !t.account_role || t.account_role === "primary_checking";
+      const isPendingDeposit = isCredit && t.status === "pending";
+      const isInactive = t.status === "cancelled" || t.status === "failed";
+      const showEnvelopeControl = isCheckingTxn && !isPendingDeposit && !isInactive;
+      const controlLabel = isCredit ? "Credit to" : "Spent from";
       const accountSuffix = !isCheckingTxn && t.account_name ? ` · ${t.account_name} (Protected Goals)` : "";
 
       return `
@@ -332,14 +338,16 @@ function renderActivityList(container, txns) {
             <div class="activity-amount ${isCredit ? "is-credit" : ""}">${formatSignedMoney(t.amount_cents)}</div>
           </div>
           ${
-            isCheckingTxn
+            showEnvelopeControl
               ? `<div class="activity-controls">
-                   <label for="txn-env-${escapeHtml(t.id)}">Spent from</label>
+                   <label for="txn-env-${escapeHtml(t.id)}">${controlLabel}</label>
                    <select id="txn-env-${escapeHtml(t.id)}" class="select txn-envelope-select" data-txn-id="${escapeHtml(t.id)}">
                      ${optionsHtml}
                    </select>
                  </div>`
-              : ""
+              : isCheckingTxn && isPendingDeposit
+                ? `<div class="activity-sub">Adds to Safe-to-Spend once settled</div>`
+                : ""
           }
           ${
             prompt
@@ -871,4 +879,5 @@ $("#rule-form").addEventListener("submit", async (ev) => {
 $("#activity-search").addEventListener("input", renderFilteredActivity);
 $("#activity-envelope-filter").addEventListener("change", renderFilteredActivity);
 
+document.body.dataset.tab = state.activeTab;
 refreshAll().catch((err) => showBanner(err.message, "error"));

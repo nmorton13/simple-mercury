@@ -748,6 +748,11 @@ button, input, select {
   flex: 1;
 }
 
+/* Mobile bottom navigation (hidden on desktop) */
+.bottom-nav {
+  display: none;
+}
+
 @media (max-width: 900px) {
   .balance-stage,
   .overview-grid {
@@ -759,25 +764,219 @@ button, input, select {
   }
 }
 
-@media (max-width: 640px) {
-  .topbar-inner {
-    height: auto;
-    padding: 10px 14px;
-    flex-wrap: wrap;
+@media (max-width: 720px) {
+  .topbar {
+    padding-top: env(safe-area-inset-top, 0px);
   }
 
-  .nav-tabs {
-    order: 3;
-    width: 100%;
-    overflow-x: auto;
+  .topbar-inner {
+    height: 56px;
+    padding: 0 16px;
+    gap: 12px;
+  }
+
+  .desktop-nav {
+    display: none;
+  }
+
+  .sync-status {
+    display: none;
+  }
+
+  .topbar-actions .btn {
+    min-height: 36px;
+    padding: 6px 12px;
   }
 
   .container {
-    padding: 18px 14px 48px;
+    padding: 16px 14px calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .balance-stage {
+    gap: 12px;
+    margin-bottom: 22px;
+  }
+
+  body:not([data-tab="overview"]) .balance-stage {
+    display: none;
+  }
+
+  .sts-panel,
+  .savings-panel {
+    padding: 18px 16px;
+    border-radius: 14px;
+  }
+
+  .sts-top {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .sts-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .sts-actions .btn,
+  .savings-footer .btn {
+    min-height: 44px;
+    width: 100%;
+  }
+
+  .sts-amount {
+    font-size: 2.5rem;
+  }
+
+  .savings-amount {
+    font-size: 1.65rem;
+    margin: 8px 0 6px;
+  }
+
+  .drag-hint {
+    display: none;
+  }
+
+  .envelope-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .envelope-card {
+    padding: 16px;
+    border-radius: 14px;
+  }
+
+  .envelope-actions {
+    gap: 4px;
+    justify-content: space-between;
+  }
+
+  .envelope-actions .link-btn {
+    min-height: 40px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    flex: 1;
+    text-align: center;
+  }
+
+  .activity-list,
+  .rules-list {
+    border-radius: 14px;
+  }
+
+  .activity-row {
+    padding: 14px;
+  }
+
+  .activity-controls {
+    width: 100%;
+  }
+
+  .activity-controls .select {
+    flex: 1;
+    min-height: 40px;
+  }
+
+  .filter-bar {
+    width: 100%;
+    flex-direction: column;
+  }
+
+  .filter-bar .input,
+  .filter-bar .select {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .input,
+  .select {
+    font-size: 16px;
+    min-height: 44px;
   }
 
   .field-row {
     grid-template-columns: 1fr;
+  }
+
+  /* Native bottom-sheet dialogs on mobile */
+  .modal {
+    margin: auto 0 0 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 18px 18px 0 0;
+    border-bottom: none;
+    max-height: 90dvh;
+  }
+
+  .modal-body {
+    padding: 20px 18px calc(22px + env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+  }
+
+  .modal-footer .btn {
+    min-height: 44px;
+    padding-inline: 18px;
+  }
+
+  /* Fixed bottom tab bar */
+  .bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(12px);
+    border-top: 1px solid var(--border);
+    padding: 6px 4px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .bottom-nav-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    background: transparent;
+    border: none;
+    padding: 6px 2px;
+    min-height: 48px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 150ms var(--ease);
+  }
+
+  .bottom-nav-item svg {
+    width: 21px;
+    height: 21px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .bottom-nav-item.is-active {
+    color: var(--accent);
+    font-weight: 600;
+  }
+}
+
+@media (hover: none) {
+  .drag-hint {
+    display: none;
+  }
+
+  .sts-panel,
+  .envelope-card {
+    cursor: default;
   }
 }
 

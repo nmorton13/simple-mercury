@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d7a6f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="SimpleMercury" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
   <title>SimpleMercury</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -17,7 +24,7 @@
         <span>SimpleMercury</span>
       </a>
 
-      <nav class="nav-tabs" aria-label="Primary navigation">
+      <nav class="nav-tabs desktop-nav" aria-label="Primary navigation">
         <button type="button" class="nav-tab is-active" data-tab="overview">Overview</button>
         <button type="button" class="nav-tab" data-tab="expenses">Expenses</button>
         <button type="button" class="nav-tab" data-tab="goals">Goals</button>
@@ -367,6 +374,29 @@
       </div>
     </form>
   </dialog>
+
+  <nav class="bottom-nav" aria-label="Mobile navigation">
+    <button type="button" class="bottom-nav-item is-active" data-tab="overview">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z" /></svg>
+      <span>Home</span>
+    </button>
+    <button type="button" class="bottom-nav-item" data-tab="expenses">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 10h18" /></svg>
+      <span>Expenses</span>
+    </button>
+    <button type="button" class="bottom-nav-item" data-tab="goals">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /><path d="M12 3v3M21 12h-3" /></svg>
+      <span>Goals</span>
+    </button>
+    <button type="button" class="bottom-nav-item" data-tab="activity">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
+      <span>Activity</span>
+    </button>
+    <button type="button" class="bottom-nav-item" data-tab="rules">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M16 7h4M4 17h4M12 17h8" /><circle cx="14" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>
+      <span>Rules</span>
+    </button>
+  </nav>
 
   <script type="module" src="/app.js"></script>
 </body>

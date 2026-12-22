@@ -1,4 +1,4 @@
-import { dollarsToCents } from "./ledger.ts";
+import { dollarsToCents, transactionCountsTowardBalance } from "./ledger.ts";
 import type { MercuryClient } from "./mercury.ts";
 import { matchTransactionToRule } from "./rules.ts";
 import type {
@@ -48,10 +48,18 @@ function buildTransactionUpsertStatement(
   let assignmentSource = existingAssignment?.assignment_source ?? null;
   let matchedRuleId = existingAssignment?.matched_rule_id ?? null;
 
+  const amountCents = dollarsToCents(txn.amount);
+
   // Invariants:
-  // 1. Only primary_checking transactions match Checking envelopes (Savings stays isolated).
+  // 1. Only primary_checking transactions that affect balances match Checking envelopes
+  //    (Savings, pending deposits, and cancelled/failed transactions stay unassigned).
   // 2. Manual assignments are never overwritten by sync or rules.
-  if (accountRole === "primary_checking" && assignmentSource !== "manual" && !envelopeId) {
+  if (
+    accountRole === "primary_checking" &&
+    transactionCountsTowardBalance({ status: txn.status, amount_cents: amountCents }) &&
+    assignmentSource !== "manual" &&
+    !envelopeId
+  ) {
     const matched = matchTransactionToRule(
       {
         counterparty_id: txn.counterpartyId ?? null,
