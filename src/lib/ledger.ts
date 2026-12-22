@@ -2,7 +2,9 @@ export function dollarsToCents(amount: number): number {
   if (!Number.isFinite(amount)) {
     throw new Error(`Invalid dollar amount: ${String(amount)}`);
   }
-  return Math.round(amount * 100);
+  const cents = Math.round(amount * 100);
+  if (!Number.isSafeInteger(cents)) throw new Error("Unsafe monetary value");
+  return cents;
 }
 
 /**
@@ -146,7 +148,7 @@ export function buildTransferEntries(params: {
   amountCents: number;
 }): TransferValidationResult | TransferValidationError {
   const { fromId, toId, amountCents } = params;
-  if (!Number.isInteger(amountCents) || amountCents <= 0) {
+  if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
     return { ok: false, error: "Transfer amount must be a positive integer in cents." };
   }
   if (!fromId || !toId) {

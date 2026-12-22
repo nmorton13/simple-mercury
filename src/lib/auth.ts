@@ -23,7 +23,7 @@ interface JwksPayload {
   keys?: JwkKey[];
 }
 
-const jwksCache = new Map<string, { fetchedAt: number; keys: JwkKey[] }>();
+const jwksCache = new Map<string, { fetchedAt: number; keys: JwkKey[]; missedAt?: number }>();
 const JWKS_TTL_MS = 5 * 60 * 1000;
 
 function base64UrlToUint8Array(input: string): Uint8Array<ArrayBuffer> {
@@ -41,11 +41,14 @@ function decodeJwtPart<T>(part: string): T {
   return JSON.parse(new TextDecoder().decode(bytes)) as T;
 }
 
-async function fetchJwks(teamDomain: string): Promise<JwkKey[]> {
+async function fetchJwks(teamDomain: string, kid: string): Promise<JwkKey[]> {
   const cleanDomain = teamDomain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
   const cached = jwksCache.get(cleanDomain);
   if (cached && Date.now() - cached.fetchedAt < JWKS_TTL_MS) {
-    return cached.keys;
+    if (cached.keys.some((k) => k.kid === kid)) return cached.keys;
+    // Throttle by issuer, not by caller-supplied key ID, including fetch failures.
+    if (cached.missedAt !== undefined && Date.now() - cached.missedAt < 30_000) return cached.keys;
+    cached.missedAt = Date.now();
   }
   const res = await fetch(`https://${cleanDomain}/cdn-cgi/access/certs`, {
     headers: { Accept: "application/json" },
@@ -55,7 +58,8 @@ async function fetchJwks(teamDomain: string): Promise<JwkKey[]> {
   }
   const payload = (await res.json()) as JwksPayload;
   const keys = payload.keys ?? [];
-  jwksCache.set(cleanDomain, { fetchedAt: Date.now(), keys });
+  if (!Array.isArray(keys) || !keys.length) throw new Error("Empty Access keyset");
+  jwksCache.set(cleanDomain, { fetchedAt: Date.now(), keys, missedAt: cached?.missedAt });
   return keys;
 }
 
@@ -64,14 +68,14 @@ async function fetchJwks(teamDomain: string): Promise<JwkKey[]> {
  * Fails closed whenever ACCESS_TEAM_DOMAIN or ACCESS_AUD is configured.
  * Local dev bypass is allowed ONLY when DEV_AUTH_BYPASS === 'true' AND no Access config is present.
  */
-export async function authorizeRequest(
-  request: Request,
-  env: AuthEnv,
-): Promise<AuthResult> {
+export async function authorizeRequest(request: Request, env: AuthEnv): Promise<AuthResult> {
   const hasAccessConfig = Boolean(env.ACCESS_TEAM_DOMAIN?.trim() || env.ACCESS_AUD?.trim());
 
   if (!hasAccessConfig) {
-    if (env.DEV_AUTH_BYPASS === "true") {
+    if (
+      env.DEV_AUTH_BYPASS === "true" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(request.url).hostname)
+    ) {
       return { ok: true, status: 200, email: env.OWNER_EMAIL || "local-dev", mode: "dev_bypass" };
     }
     return {
@@ -105,13 +109,15 @@ export async function authorizeRequest(
   try {
     const header = decodeJwtPart<{ kid?: string; alg?: string }>(headerPart);
     const payload = decodeJwtPart<{
+      iss?: string;
       aud?: string | string[];
       exp?: number;
       nbf?: number;
       email?: string;
     }>(payloadPart);
 
-    if (header.alg !== "RS256") {
+    const issuer = `https://${teamDomain.replace(/^https?:\/\//, "").replace(/\/+$/, "")}`;
+    if (payload.iss !== issuer || header.alg !== "RS256") {
       return { ok: false, status: 401, error: "Unauthorized" };
     }
 
@@ -128,8 +134,10 @@ export async function authorizeRequest(
       return { ok: false, status: 403, error: "Forbidden" };
     }
 
-    const keys = await fetchJwks(teamDomain);
-    const matchingKey = keys.find((k) => !header.kid || k.kid === header.kid);
+    if (typeof header.kid !== "string" || !header.kid)
+      return { ok: false, status: 401, error: "Unauthorized" };
+    const keys = await fetchJwks(teamDomain, header.kid);
+    const matchingKey = keys.find((k) => k.kid === header.kid);
     if (!matchingKey) {
       return { ok: false, status: 401, error: "Unauthorized" };
     }
@@ -157,7 +165,7 @@ export async function authorizeRequest(
         .filter(Boolean),
     );
     const tokenEmail = payload.email?.trim().toLowerCase();
-    if (allowedEmails.size > 0 && (!tokenEmail || !allowedEmails.has(tokenEmail))) {
+    if (!tokenEmail || !allowedEmails.has(tokenEmail)) {
       return { ok: false, status: 403, error: "Forbidden" };
     }
 
@@ -203,7 +211,14 @@ export async function verifyMercuryWebhookSignature(
     hexSig = signatureHeader.replace(/^sha256=/i, "").trim();
   }
 
-  if (!hexSig) return false;
+  if (
+    signatureHeader.includes("v1=") &&
+    (!timestamp ||
+      !/^\d{10}$/.test(timestamp) ||
+      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300)
+  )
+    return false;
+  if (!hexSig || hexSig.length !== 64) return false;
   const sigBytes = hexToBytes(hexSig);
   if (!sigBytes) return false;
 

@@ -70,6 +70,26 @@ export function nextRunDateIso(
   return addMonthsClampedIso(currentRunDate, 1, anchorDay);
 }
 
+/** Find the first due date on or after today without replaying prior periods. */
+export function firstRunOnOrAfter(
+  next: string,
+  cadence: DripCadence,
+  anchor: string,
+  today: string,
+): string {
+  if (next >= today) return next;
+  if (cadence === "daily") return today;
+  if (cadence === "weekly" || cadence === "biweekly") {
+    const period = cadence === "weekly" ? 7 : 14;
+    const elapsed = (parseIsoDate(today).getTime() - parseIsoDate(next).getTime()) / 86_400_000;
+    return addDaysIso(next, Math.ceil(elapsed / period) * period);
+  }
+  if (cadence === "semimonthly") return nextRunDateIso(addDaysIso(today, -1), cadence, anchor);
+  const day = parseIsoDate(anchor).getUTCDate();
+  const thisMonth = addMonthsClampedIso(today, 0, day);
+  return thisMonth >= today ? thisMonth : addMonthsClampedIso(today, 1, day);
+}
+
 /**
  * Counts how many scheduled run dates fall in [fromDate, targetDate] inclusive.
  * Always returns at least 1 if fromDate <= targetDate; returns 1 if already past targetDate
@@ -95,7 +115,13 @@ export function countRemainingPeriods(
 export function computeDripAmountCents(
   schedule: Pick<
     DripScheduleRow,
-    "mode" | "cadence" | "amount_cents" | "target_cents" | "target_date" | "anchor_date" | "stop_at_target"
+    | "mode"
+    | "cadence"
+    | "amount_cents"
+    | "target_cents"
+    | "target_date"
+    | "anchor_date"
+    | "stop_at_target"
   >,
   currentEnvelopeBalanceCents: number,
   runDate: string,
@@ -107,7 +133,12 @@ export function computeDripAmountCents(
       return { amountCents: 0, remainingPeriods: 0 };
     }
     const targetDate = schedule.target_date ?? runDate;
-    const periods = countRemainingPeriods(runDate, targetDate, schedule.cadence, schedule.anchor_date);
+    const periods = countRemainingPeriods(
+      runDate,
+      targetDate,
+      schedule.cadence,
+      schedule.anchor_date,
+    );
     return {
       amountCents: Math.ceil(remaining / periods),
       remainingPeriods: periods,

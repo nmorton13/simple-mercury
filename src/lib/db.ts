@@ -1,5 +1,8 @@
+import { InputError, validBudgetDate } from "./validation.ts";
+import { commit, readRevision } from "./revision.ts";
 import {
   computeDripAmountCents,
+  firstRunOnOrAfter,
   nextRunDateIso,
   summarizeSchedule,
   todayIsoDate,
@@ -7,6 +10,7 @@ import {
 import {
   buildTransferEntries,
   computeEnvelopeBalance,
+  transactionCountsTowardBalance,
   computeSafeToSpend,
   PROTECTED_GOALS_DEFAULT_ID,
 } from "./ledger.ts";
@@ -26,19 +30,26 @@ import type {
 } from "./types.ts";
 
 export async function getDashboardData(db: D1Database, today: string = todayIsoDate()) {
+  const snapshot = await readRevision(db);
   const [accountsRes, envelopesRes, ledgerRes, schedulesRes, txnsRes, syncRes] = await Promise.all([
-    db.prepare("SELECT * FROM mercury_accounts ORDER BY kind ASC, name ASC").all<MercuryAccountRow>(),
+    db
+      .prepare("SELECT * FROM mercury_accounts ORDER BY kind ASC, name ASC")
+      .all<MercuryAccountRow>(),
     db
       .prepare(
         "SELECT * FROM envelopes WHERE archived_at IS NULL ORDER BY sort_order ASC, created_at ASC",
       )
       .all<EnvelopeRow>(),
     db
-      .prepare("SELECT envelope_id, SUM(delta_cents) AS total FROM ledger_entries GROUP BY envelope_id")
+      .prepare(
+        "SELECT envelope_id, SUM(delta_cents) AS total FROM ledger_entries GROUP BY envelope_id",
+      )
       .all<{ envelope_id: string; total: number }>(),
-    db.prepare("SELECT * FROM drip_schedules").all<DripScheduleRow>(),
+    db.prepare("SELECT * FROM drip_schedules WHERE archived_at IS NULL").all<DripScheduleRow>(),
     db
-      .prepare("SELECT * FROM mercury_transactions ORDER BY created_at DESC LIMIT 200")
+      .prepare(
+        "SELECT id,account_id,amount_cents,status,kind,counterparty_id,counterparty_name,merchant_name,bank_description,mercury_category,note,created_at,posted_at,estimated_delivery_date,envelope_id,assignment_source FROM mercury_transactions ORDER BY created_at DESC,id DESC LIMIT 200",
+      )
       .all<MercuryTransactionRow>(),
     db.prepare("SELECT key, value, updated_at FROM sync_state").all<{
       key: string;
@@ -60,19 +71,14 @@ export async function getDashboardData(db: D1Database, today: string = todayIsoD
     scheduleByEnvelope.set(sched.envelope_id, sched);
   }
 
-  // Query ALL transactions assigned to envelopes (not only the recent 200) so balances are exact
-  const assignedTxnsRes = await db
+  const totals = await db
     .prepare(
-      "SELECT envelope_id, status, amount_cents FROM mercury_transactions WHERE envelope_id IS NOT NULL",
+      `SELECT envelope_id, SUM(amount_cents) AS total
+    FROM mercury_transactions WHERE envelope_id IS NOT NULL
+    AND (status = 'sent' OR (status = 'pending' AND amount_cents < 0)) GROUP BY envelope_id`,
     )
-    .all<{ envelope_id: string; status: string; amount_cents: number }>();
-
-  const txnsByEnvelope = new Map<string, Array<{ status: string; amount_cents: number }>>();
-  for (const t of assignedTxnsRes.results) {
-    const list = txnsByEnvelope.get(t.envelope_id) ?? [];
-    list.push({ status: t.status, amount_cents: t.amount_cents });
-    txnsByEnvelope.set(t.envelope_id, list);
-  }
+    .all<{ envelope_id: string; total: number }>();
+  const txnsByEnvelope = new Map(totals.results.map((row) => [row.envelope_id, row.total]));
 
   const checkingEnvelopes: EnvelopeSummary[] = [];
   const protectedGoals: EnvelopeSummary[] = [];
@@ -80,11 +86,13 @@ export async function getDashboardData(db: D1Database, today: string = todayIsoD
     if (env.account_role !== "primary_checking" && env.account_role !== "protected_savings") {
       continue;
     }
-    const bal = computeEnvelopeBalance({
-      id: env.id,
-      ledgerDeltaCents: ledgerMap.get(env.id) ?? 0,
-      assignedTransactions: txnsByEnvelope.get(env.id) ?? [],
-    });
+    const allocated = ledgerMap.get(env.id) ?? 0;
+    const spent = txnsByEnvelope.get(env.id) ?? 0;
+    const bal = {
+      allocated_cents: allocated,
+      spent_cents: spent,
+      balance_cents: allocated + spent,
+    };
     const sched = scheduleByEnvelope.get(env.id) ?? null;
     const summary: EnvelopeSummary = {
       ...env,
@@ -161,6 +169,9 @@ export async function getDashboardData(db: D1Database, today: string = todayIsoD
     };
   });
 
+  if ((await readRevision(db)) !== snapshot) throw new Error("budget_conflict");
+  const age = Date.now() - Date.parse(syncMeta.last_full_sync_at ?? "");
+  const fresh = !!checking && !syncMeta.last_sync_error && age >= 0 && age <= 25 * 3600000;
   return {
     today,
     accounts: accountsRes.results,
@@ -171,6 +182,7 @@ export async function getDashboardData(db: D1Database, today: string = todayIsoD
     protected_goals: protectedGoals,
     activity,
     sync: {
+      fresh,
       last_full_sync_at: syncMeta.last_full_sync_at ?? null,
       last_drip_run_date: syncMeta.last_drip_run_date ?? null,
       last_sync_error: syncMeta.last_sync_error ?? null,
@@ -178,20 +190,19 @@ export async function getDashboardData(db: D1Database, today: string = todayIsoD
   };
 }
 
-export async function createEnvelope(
-  db: D1Database,
-  input: {
-    name: string;
-    account_role?: AccountRole;
-    kind?: EnvelopeKind;
-    color?: string;
-    target_cents?: number | null;
-    target_date?: string | null;
-    initial_amount_cents?: number;
-  },
-): Promise<{ id: string }> {
+type EnvelopeInput = {
+  name: string;
+  account_role?: AccountRole;
+  kind?: EnvelopeKind;
+  color?: string;
+  target_cents?: number | null;
+  target_date?: string | null;
+  initial_amount_cents?: number;
+};
+
+async function prepareEnvelope(db: D1Database, input: EnvelopeInput) {
   const name = input.name.trim();
-  if (!name) throw new Error("Envelope name is required.");
+  if (!name) throw new InputError("Envelope name is required.");
 
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
@@ -203,7 +214,9 @@ export async function createEnvelope(
     input.color?.trim() ||
     (accountRole === "protected_savings" ? "#1d4ed8" : kind === "goal" ? "#0369a1" : "#0f766e");
   const targetCents =
-    typeof input.target_cents === "number" && Number.isInteger(input.target_cents) && input.target_cents > 0
+    typeof input.target_cents === "number" &&
+    Number.isSafeInteger(input.target_cents) &&
+    input.target_cents > 0
       ? input.target_cents
       : null;
 
@@ -234,7 +247,7 @@ export async function createEnvelope(
 
   if (
     typeof input.initial_amount_cents === "number" &&
-    Number.isInteger(input.initial_amount_cents) &&
+    Number.isSafeInteger(input.initial_amount_cents) &&
     input.initial_amount_cents > 0
   ) {
     stmts.push(
@@ -248,7 +261,13 @@ export async function createEnvelope(
     );
   }
 
-  await db.batch(stmts);
+  return { id, stmts };
+}
+
+export async function createEnvelope(db: D1Database, input: EnvelopeInput) {
+  const revision = await readRevision(db);
+  const { id, stmts } = await prepareEnvelope(db, input);
+  await commit(db, revision, stmts);
   return { id };
 }
 
@@ -263,6 +282,7 @@ export async function updateEnvelope(
     target_date?: string | null;
   },
 ): Promise<boolean> {
+  const revision = await readRevision(db);
   const existing = await db
     .prepare("SELECT * FROM envelopes WHERE id = ? AND archived_at IS NULL")
     .bind(id)
@@ -270,22 +290,23 @@ export async function updateEnvelope(
   if (!existing) return false;
 
   const nowIso = new Date().toISOString();
-  await db
-    .prepare(
-      `UPDATE envelopes
+  await commit(db, revision, [
+    db
+      .prepare(
+        `UPDATE envelopes
        SET name = ?, kind = ?, color = ?, target_cents = ?, target_date = ?, updated_at = ?
        WHERE id = ?`,
-    )
-    .bind(
-      input.name?.trim() || existing.name,
-      input.kind === "goal" || input.kind === "expense" ? input.kind : existing.kind,
-      input.color?.trim() || existing.color,
-      input.target_cents !== undefined ? input.target_cents : existing.target_cents,
-      input.target_date !== undefined ? input.target_date : existing.target_date,
-      nowIso,
-      id,
-    )
-    .run();
+      )
+      .bind(
+        input.name?.trim() || existing.name,
+        existing.account_role === "protected_savings" ? "goal" : (input.kind ?? existing.kind),
+        input.color?.trim() || existing.color,
+        input.target_cents !== undefined ? input.target_cents : existing.target_cents,
+        input.target_date !== undefined ? input.target_date : existing.target_date,
+        nowIso,
+        id,
+      ),
+  ]);
 
   return true;
 }
@@ -298,6 +319,7 @@ export async function updateEnvelope(
  * - Preserves historical ledger entries and transactions
  */
 export async function archiveEnvelope(db: D1Database, id: string): Promise<boolean> {
+  const revision = await readRevision(db);
   const existing = await db
     .prepare("SELECT * FROM envelopes WHERE id = ? AND archived_at IS NULL")
     .bind(id)
@@ -306,7 +328,9 @@ export async function archiveEnvelope(db: D1Database, id: string): Promise<boole
 
   const [ledgerRow, txnsRes] = await Promise.all([
     db
-      .prepare("SELECT COALESCE(SUM(delta_cents), 0) AS total FROM ledger_entries WHERE envelope_id = ?")
+      .prepare(
+        "SELECT COALESCE(SUM(delta_cents), 0) AS total FROM ledger_entries WHERE envelope_id = ?",
+      )
       .bind(id)
       .first<{ total: number }>(),
     db
@@ -346,11 +370,11 @@ export async function archiveEnvelope(db: D1Database, id: string): Promise<boole
     );
   }
 
-  await db.batch(stmts);
+  await commit(db, revision, stmts);
   return true;
 }
 
-async function resolveOrCreateDefaultProtectedGoal(db: D1Database): Promise<string> {
+async function prepareDefaultProtectedGoal(db: D1Database) {
   const existing = await db
     .prepare(
       `SELECT id FROM envelopes
@@ -358,48 +382,65 @@ async function resolveOrCreateDefaultProtectedGoal(db: D1Database): Promise<stri
        ORDER BY sort_order ASC, created_at ASC LIMIT 1`,
     )
     .first<{ id: string }>();
-  if (existing) return existing.id;
+  if (existing) return { id: existing.id, stmts: [] };
 
-  const created = await createEnvelope(db, {
+  return prepareEnvelope(db, {
     name: "Protected Savings",
     account_role: "protected_savings",
     kind: "goal",
     color: "#1d4ed8",
   });
-  return created.id;
 }
 
 export async function executeVirtualTransfer(
   db: D1Database,
-  input: { from_id: string; to_id: string; amount_cents: number; note?: string },
+  input: {
+    from_id: string;
+    to_id: string;
+    amount_cents: number;
+    note?: string;
+    request_id?: string;
+  },
 ): Promise<{ transfer_group_id: string }> {
-  let fromId = input.from_id;
-  let toId = input.to_id;
-
-  if (fromId === PROTECTED_GOALS_DEFAULT_ID) {
-    fromId = await resolveOrCreateDefaultProtectedGoal(db);
+  const revision = await readRevision(db);
+  const payload = JSON.stringify([
+    input.from_id,
+    input.to_id,
+    input.amount_cents,
+    input.note?.trim() || null,
+  ]);
+  if (input.request_id) {
+    const prior = await db
+      .prepare("SELECT payload,transfer_group_id FROM transfer_requests WHERE request_id=?")
+      .bind(input.request_id)
+      .first<{ payload: string; transfer_group_id: string }>();
+    if (prior) {
+      if (prior.payload !== payload) throw new InputError("Transfer request already used.");
+      return { transfer_group_id: prior.transfer_group_id };
+    }
   }
-  if (toId === PROTECTED_GOALS_DEFAULT_ID) {
-    toId = await resolveOrCreateDefaultProtectedGoal(db);
-  }
-
+  // Resolve the placeholder once. No insert happens until both legs validate.
+  const goal = [input.from_id, input.to_id].includes(PROTECTED_GOALS_DEFAULT_ID)
+    ? await prepareDefaultProtectedGoal(db)
+    : null;
+  const resolve = (id: string) => (goal && id === PROTECTED_GOALS_DEFAULT_ID ? goal.id : id);
   const built = buildTransferEntries({
-    fromId,
-    toId,
+    fromId: resolve(input.from_id),
+    toId: resolve(input.to_id),
     amountCents: input.amount_cents,
   });
   if (!built.ok) {
-    throw new Error(built.error);
+    throw new InputError(built.error);
   }
 
-  // Verify every referenced envelope exists and is active
   for (const entry of built.entries) {
+    if (goal?.stmts.length && entry.envelope_id === goal.id) continue;
     const exists = await db
       .prepare("SELECT id FROM envelopes WHERE id = ? AND archived_at IS NULL")
       .bind(entry.envelope_id)
       .first<{ id: string }>();
     if (!exists) {
-      throw new Error(`Envelope not found: ${entry.envelope_id}`);
+      throw new InputError(`Envelope not found: ${entry.envelope_id}`);
     }
   }
 
@@ -422,7 +463,14 @@ export async function executeVirtualTransfer(
       ),
   );
 
-  await db.batch(stmts);
+  if (goal) stmts.unshift(...goal.stmts);
+  if (input.request_id)
+    stmts.push(
+      db
+        .prepare("INSERT INTO transfer_requests VALUES (?,?,?)")
+        .bind(input.request_id, payload, groupId),
+    );
+  await commit(db, revision, stmts);
   return { transfer_group_id: groupId };
 }
 
@@ -433,12 +481,18 @@ export async function listTransactions(
     accountRole?: string | null;
     search?: string | null;
     limit?: number;
+    before?: string | null;
+    beforeId?: string | null;
   } = {},
 ) {
   const limit = Math.min(Math.max(options.limit ?? 100, 1), 500);
   const where: string[] = [];
   const binds: unknown[] = [];
 
+  if (options.before && options.beforeId) {
+    where.push("(t.created_at,t.id) < (?,?)");
+    binds.push(options.before, options.beforeId);
+  }
   if (options.envelopeId === "unassigned") {
     where.push("t.envelope_id IS NULL");
   } else if (options.envelopeId) {
@@ -474,7 +528,7 @@ export async function listTransactions(
        JOIN mercury_accounts a ON a.id = t.account_id
        LEFT JOIN envelopes e ON e.id = t.envelope_id
        ${whereSql}
-       ORDER BY t.created_at DESC
+       ORDER BY t.created_at DESC, t.id DESC
        LIMIT ?`,
     )
     .bind(...binds)
@@ -507,6 +561,7 @@ export async function assignTransactionEnvelope(
   rule_created: { id: string; match_type: RuleMatchType; match_value: string } | null;
   retroactively_matched: number;
 }> {
+  const revision = await readRevision(db);
   const txn = await db
     .prepare(
       `SELECT t.*, a.role AS account_role
@@ -517,24 +572,29 @@ export async function assignTransactionEnvelope(
     .bind(txnId)
     .first<MercuryTransactionRow & { account_role: string }>();
   if (!txn) {
-    throw new Error("Transaction not found.");
+    throw new InputError("Transaction not found.");
   }
 
   if (input.envelope_id) {
     if (txn.status === "cancelled" || txn.status === "failed") {
-      throw new Error("Cancelled or failed transactions cannot be assigned to an envelope.");
+      throw new InputError("Cancelled or failed transactions cannot be assigned to an envelope.");
     }
     if (txn.status === "pending" && txn.amount_cents > 0) {
-      throw new Error("Pending deposits cannot be assigned until settled.");
+      throw new InputError("Pending deposits cannot be assigned until settled.");
     }
     const env = await db
       .prepare("SELECT id, account_role FROM envelopes WHERE id = ? AND archived_at IS NULL")
       .bind(input.envelope_id)
       .first<{ id: string; account_role: string }>();
-    if (!env) throw new Error("Envelope not found.");
+    if (!env) throw new InputError("Envelope not found.");
     // Invariant 4: Savings transactions stay isolated from Checking envelopes.
+    if (input.remember_rule && env.account_role !== "primary_checking") {
+      throw new InputError("Merchant rules require a Checking envelope.");
+    }
     if (txn.account_role !== env.account_role) {
-      throw new Error("Transactions can only be assigned to envelopes on the same account pool.");
+      throw new InputError(
+        "Transactions can only be assigned to envelopes on the same account pool.",
+      );
     }
   }
 
@@ -549,20 +609,17 @@ export async function assignTransactionEnvelope(
              updated_at = ?
          WHERE id = ?`,
       )
-      .bind(
-        input.envelope_id,
-        input.envelope_id ? "manual" : null,
-        nowIso,
-        txnId,
-      ),
+      .bind(input.envelope_id, "manual", nowIso, txnId),
   ];
 
+  let priorRule: MerchantRuleRow | null = null;
   let ruleCreated: { id: string; match_type: RuleMatchType; match_value: string } | null = null;
 
   if (input.envelope_id && input.remember_rule) {
     const inferred = inferRuleForTransaction(txn);
     if (inferred) {
-      const ruleId = crypto.randomUUID();
+      priorRule = await existingRule(db, inferred.match_type, inferred.match_value);
+      const ruleId = priorRule?.id ?? crypto.randomUUID();
       stmts.push(
         db
           .prepare(
@@ -574,7 +631,14 @@ export async function assignTransactionEnvelope(
               active = 1,
               updated_at = excluded.updated_at`,
           )
-          .bind(ruleId, input.envelope_id, inferred.match_type, inferred.match_value, nowIso, nowIso),
+          .bind(
+            ruleId,
+            input.envelope_id,
+            inferred.match_type,
+            inferred.match_value,
+            nowIso,
+            nowIso,
+          ),
       );
       ruleCreated = {
         id: ruleId,
@@ -584,43 +648,51 @@ export async function assignTransactionEnvelope(
     }
   }
 
-  await db.batch(stmts);
-
   let retroactivelyMatched = 0;
   if (input.envelope_id && input.remember_rule && input.apply_to_existing && ruleCreated) {
     const [rulesRes, unassignedRes] = await Promise.all([
-      db.prepare("SELECT * FROM merchant_rules WHERE active = 1").all<MerchantRuleRow>(),
+      db
+        .prepare("SELECT * FROM merchant_rules WHERE active = 1 AND id != ?")
+        .bind(ruleCreated.id)
+        .all<MerchantRuleRow>(),
       db
         .prepare(
-          `SELECT t.* FROM mercury_transactions t
+          `SELECT t.id,t.status,t.amount_cents,t.counterparty_id,t.counterparty_name,t.merchant_name,t.bank_description FROM mercury_transactions t
            JOIN mercury_accounts a ON a.id = t.account_id
-           WHERE t.envelope_id IS NULL AND t.id != ? AND a.role = 'primary_checking'`,
+           WHERE t.assignment_source IS NULL AND t.envelope_id IS NULL AND t.id != ? AND a.role = 'primary_checking'`,
         )
         .bind(txnId)
         .all<MercuryTransactionRow>(),
     ]);
 
-    const retroStmts: D1PreparedStatement[] = [];
+    const newRule = {
+      ...ruleCreated,
+      priority: priorRule?.priority ?? 100,
+      envelope_id: input.envelope_id,
+      active: 1,
+      created_at: priorRule?.created_at ?? nowIso,
+      updated_at: nowIso,
+    };
+    const rules = [...rulesRes.results, newRule];
     for (const candidate of unassignedRes.results) {
-      const match = matchTransactionToRule(candidate, rulesRes.results);
-      if (match && match.envelope_id === input.envelope_id) {
+      if (!transactionCountsTowardBalance(candidate)) continue;
+      const match = matchTransactionToRule(candidate, rules);
+      if (match && match.id === ruleCreated.id) {
         retroactivelyMatched += 1;
-        retroStmts.push(
+        stmts.push(
           db
             .prepare(
               `UPDATE mercury_transactions
                SET envelope_id = ?, assignment_source = 'rule', matched_rule_id = ?, updated_at = ?
-               WHERE id = ? AND envelope_id IS NULL`,
+               WHERE id = ? AND assignment_source IS NULL AND envelope_id IS NULL`,
             )
             .bind(match.envelope_id, match.id, nowIso, candidate.id),
         );
       }
     }
-    if (retroStmts.length > 0) {
-      await db.batch(retroStmts);
-    }
   }
 
+  await commit(db, revision, stmts);
   return { rule_created: ruleCreated, retroactively_matched: retroactivelyMatched };
 }
 
@@ -637,6 +709,13 @@ export async function listMerchantRules(db: D1Database) {
   return res.results;
 }
 
+async function existingRule(db: D1Database, type: RuleMatchType, value: string) {
+  return db
+    .prepare("SELECT * FROM merchant_rules WHERE match_type=? AND match_value=?")
+    .bind(type, value)
+    .first<MerchantRuleRow>();
+}
+
 export async function createMerchantRule(
   db: D1Database,
   input: {
@@ -646,23 +725,27 @@ export async function createMerchantRule(
     priority?: number;
   },
 ): Promise<{ id: string }> {
+  const revision = await readRevision(db);
   const env = await db
-    .prepare("SELECT id FROM envelopes WHERE id = ? AND archived_at IS NULL")
+    .prepare(
+      "SELECT id FROM envelopes WHERE id = ? AND archived_at IS NULL AND account_role='primary_checking'",
+    )
     .bind(input.envelope_id)
     .first<{ id: string }>();
-  if (!env) throw new Error("Envelope not found.");
+  if (!env) throw new InputError("Envelope not found.");
 
   const value =
     input.match_type === "counterparty_id"
       ? input.match_value.trim()
       : normalizeMerchantText(input.match_value);
-  if (!value) throw new Error("Match value is required.");
+  if (!value) throw new InputError("Match value is required.");
 
-  const id = crypto.randomUUID();
+  const id = (await existingRule(db, input.match_type, value))?.id ?? crypto.randomUUID();
   const nowIso = new Date().toISOString();
-  await db
-    .prepare(
-      `INSERT INTO merchant_rules (
+  await commit(db, revision, [
+    db
+      .prepare(
+        `INSERT INTO merchant_rules (
         id, envelope_id, match_type, match_value, priority, active, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
       ON CONFLICT(match_type, match_value) DO UPDATE SET
@@ -670,15 +753,19 @@ export async function createMerchantRule(
         priority = excluded.priority,
         active = 1,
         updated_at = excluded.updated_at`,
-    )
-    .bind(id, input.envelope_id, input.match_type, value, input.priority ?? 100, nowIso, nowIso)
-    .run();
+      )
+      .bind(id, input.envelope_id, input.match_type, value, input.priority ?? 100, nowIso, nowIso),
+  ]);
 
   return { id };
 }
 
 export async function deleteMerchantRule(db: D1Database, ruleId: string): Promise<void> {
-  await db.prepare("DELETE FROM merchant_rules WHERE id = ?").bind(ruleId).run();
+  await commit(db, await readRevision(db), [
+    db
+      .prepare("UPDATE merchant_rules SET active=0, updated_at=? WHERE id=?")
+      .bind(new Date().toISOString(), ruleId),
+  ]);
 }
 
 export async function upsertDripSchedule(
@@ -695,41 +782,55 @@ export async function upsertDripSchedule(
     stop_at_target?: boolean;
   },
 ): Promise<{ id: string }> {
+  const revision = await readRevision(db);
   const env = await db
     .prepare("SELECT * FROM envelopes WHERE id = ? AND archived_at IS NULL")
     .bind(input.envelope_id)
     .first<EnvelopeRow>();
-  if (!env) throw new Error("Envelope not found.");
+  if (!env) throw new InputError("Envelope not found.");
 
   if (input.mode === "fixed_amount") {
-    if (!input.amount_cents || !Number.isInteger(input.amount_cents) || input.amount_cents <= 0) {
-      throw new Error("Fixed amount schedule requires a positive amount_cents.");
+    if (
+      !input.amount_cents ||
+      !Number.isSafeInteger(input.amount_cents) ||
+      input.amount_cents <= 0
+    ) {
+      throw new InputError("Fixed amount schedule requires a positive amount_cents.");
     }
   } else {
-    if (!input.target_cents || !Number.isInteger(input.target_cents) || input.target_cents <= 0) {
-      throw new Error("Target date schedule requires a positive target_cents.");
+    if (
+      !input.target_cents ||
+      !Number.isSafeInteger(input.target_cents) ||
+      input.target_cents <= 0
+    ) {
+      throw new InputError("Target date schedule requires a positive target_cents.");
     }
-    if (!input.target_date || !/^\d{4}-\d{2}-\d{2}$/.test(input.target_date)) {
-      throw new Error("Target date schedule requires a YYYY-MM-DD target_date.");
+    if (!validBudgetDate(input.target_date)) {
+      throw new InputError("Target date schedule requires a YYYY-MM-DD target_date.");
     }
   }
 
   const today = todayIsoDate();
-  const anchor = input.anchor_date && /^\d{4}-\d{2}-\d{2}$/.test(input.anchor_date)
-    ? input.anchor_date
-    : today;
+  const anchor = input.anchor_date ?? today;
+  if (!validBudgetDate(anchor)) throw new InputError("Invalid schedule anchor date.");
   const nowIso = new Date().toISOString();
 
   const existing = await db
-    .prepare("SELECT id FROM drip_schedules WHERE envelope_id = ?")
+    .prepare("SELECT * FROM drip_schedules WHERE envelope_id = ? AND archived_at IS NULL")
     .bind(input.envelope_id)
-    .first<{ id: string }>();
+    .first<DripScheduleRow>();
 
   const id = existing?.id ?? crypto.randomUUID();
   const activeInt = input.active === false ? 0 : 1;
   const stopInt = input.stop_at_target === false ? 0 : 1;
 
   const stmts: D1PreparedStatement[] = [];
+  const baseline =
+    existing?.cadence === input.cadence && existing.anchor_date === anchor
+      ? existing.next_run_date
+      : anchor;
+  // The anchor sets cadence, not a debt for dates before creation or edit.
+  const next = firstRunOnOrAfter(baseline, input.cadence, anchor, today);
   if (existing) {
     stmts.push(
       db
@@ -747,7 +848,7 @@ export async function upsertDripSchedule(
           input.target_cents ?? null,
           input.target_date ?? null,
           anchor,
-          anchor,
+          next,
           activeInt,
           stopInt,
           nowIso,
@@ -772,7 +873,7 @@ export async function upsertDripSchedule(
           input.target_cents ?? null,
           input.target_date ?? null,
           anchor,
-          anchor,
+          next,
           activeInt,
           stopInt,
           nowIso,
@@ -796,12 +897,17 @@ export async function upsertDripSchedule(
     );
   }
 
-  await db.batch(stmts);
+  await commit(db, revision, stmts);
   return { id };
 }
 
 export async function deleteDripSchedule(db: D1Database, scheduleId: string): Promise<void> {
-  await db.prepare("DELETE FROM drip_schedules WHERE id = ?").bind(scheduleId).run();
+  const at = new Date().toISOString();
+  await commit(db, await readRevision(db), [
+    db
+      .prepare("UPDATE drip_schedules SET active=0, archived_at=?, updated_at=? WHERE id=?")
+      .bind(at, at, scheduleId),
+  ]);
 }
 
 export interface DripRunSummary {
@@ -820,7 +926,10 @@ export async function runDueDripsInDb(
   db: D1Database,
   asOfDate: string = todayIsoDate(),
 ): Promise<DripRunSummary> {
+  const revision = await readRevision(db);
   const dash = await getDashboardData(db, asOfDate);
+  if (!dash.sync.fresh) throw new InputError("Sync Mercury before running scheduled funding.");
+  const writes: D1PreparedStatement[] = [];
   let remainingSafeToSpend = dash.safe_to_spend.safe_to_spend_cents;
   const balanceByEnvelope = new Map<string, number>();
   const roleByEnvelope = new Map<string, AccountRole>();
@@ -835,7 +944,7 @@ export async function runDueDripsInDb(
     .prepare(
       `SELECT s.* FROM drip_schedules s
        JOIN envelopes e ON e.id = s.envelope_id
-       WHERE s.active = 1 AND e.archived_at IS NULL AND s.next_run_date <= ?
+       WHERE s.active = 1 AND s.archived_at IS NULL AND e.archived_at IS NULL AND s.next_run_date <= ?
        ORDER BY s.next_run_date ASC, s.created_at ASC`,
     )
     .bind(asOfDate)
@@ -850,6 +959,11 @@ export async function runDueDripsInDb(
     let runDate = sched.next_run_date;
     let currentBal = balanceByEnvelope.get(sched.envelope_id) ?? 0;
     let skippedReason: string | null = null;
+    const prior = await db
+      .prepare("SELECT run_key FROM ledger_entries WHERE schedule_id=? AND run_key BETWEEN ? AND ?")
+      .bind(sched.id, runDate, asOfDate)
+      .all<{ run_key: string }>();
+    const funded = new Set(prior.results.map((r) => r.run_key));
     let guard = 0;
 
     while (runDate <= asOfDate && guard < 366) {
@@ -857,105 +971,69 @@ export async function runDueDripsInDb(
       const { amountCents } = computeDripAmountCents(sched, currentBal, runDate);
       const nextDate = nextRunDateIso(runDate, sched.cadence, sched.anchor_date);
 
-      if (amountCents <= 0) {
-        // Target already reached; advance schedule date cleanly
-        await db
-          .prepare(
-            "UPDATE drip_schedules SET next_run_date = ?, last_skipped_reason = NULL, updated_at = ? WHERE id = ?",
-          )
-          .bind(nextDate, nowIso, sched.id)
-          .run();
+      if (amountCents <= 0 || funded.has(runDate)) {
         runDate = nextDate;
         continue;
       }
 
       const isProtected = roleByEnvelope.get(sched.envelope_id) === "protected_savings";
-      let requiredSafeToSpend = amountCents;
+      const positiveDelta = Math.max(0, currentBal + amountCents) - Math.max(0, currentBal);
+      let requiredSafeToSpend = positiveDelta;
       if (isProtected) {
         const prevSweep = Math.max(0, protectedTotal - savingsAvailable);
-        const nextSweep = Math.max(0, protectedTotal + amountCents - savingsAvailable);
+        const nextSweep = Math.max(0, protectedTotal + positiveDelta - savingsAvailable);
         requiredSafeToSpend = nextSweep - prevSweep;
       }
 
       if (remainingSafeToSpend < requiredSafeToSpend) {
         skippedReason = `Paused on ${runDate}: Safe-to-Spend is below scheduled drip`;
         skippedCount += 1;
-        await db
-          .prepare(
-            "UPDATE drip_schedules SET last_skipped_reason = ?, updated_at = ? WHERE id = ?",
-          )
-          .bind(skippedReason, nowIso, sched.id)
-          .run();
         break;
       }
-
-      const existingEntry = await db
-        .prepare("SELECT id FROM ledger_entries WHERE schedule_id = ? AND run_key = ?")
-        .bind(sched.id, runDate)
-        .first<{ id: string }>();
-
-      const batch: D1PreparedStatement[] = [];
-      if (!existingEntry) {
-        batch.push(
-          db
-            .prepare(
-              `INSERT OR IGNORE INTO ledger_entries (
+      writes.push(
+        db
+          .prepare(
+            `INSERT INTO ledger_entries (
                 id, transfer_group_id, envelope_id, entry_type, delta_cents,
                 note, schedule_id, run_key, created_at
               ) VALUES (?, ?, ?, 'scheduled_drip', ?, ?, ?, ?, ?)`,
-            )
-            .bind(
-              crypto.randomUUID(),
-              crypto.randomUUID(),
-              sched.envelope_id,
-              amountCents,
-              `Auto drip (${sched.cadence}) for ${runDate}`,
-              sched.id,
-              runDate,
-              nowIso,
-            ),
-        );
-      }
-
-      batch.push(
-        db
-          .prepare(
-            "UPDATE drip_schedules SET next_run_date = ?, last_skipped_reason = NULL, updated_at = ? WHERE id = ?",
           )
-          .bind(nextDate, nowIso, sched.id),
+          .bind(
+            crypto.randomUUID(),
+            crypto.randomUUID(),
+            sched.envelope_id,
+            amountCents,
+            `Auto drip (${sched.cadence}) for ${runDate}`,
+            sched.id,
+            runDate,
+            nowIso,
+          ),
       );
-
-      await db.batch(batch);
-
-      if (!existingEntry) {
-        const beforePositive = Math.max(0, currentBal);
-        currentBal += amountCents;
-        const afterPositive = Math.max(0, currentBal);
-        const positiveDelta = afterPositive - beforePositive;
-        if (isProtected) {
-          const prevSweep = Math.max(0, protectedTotal - savingsAvailable);
-          protectedTotal += positiveDelta;
-          const nextSweep = Math.max(0, protectedTotal - savingsAvailable);
-          remainingSafeToSpend -= nextSweep - prevSweep;
-        } else {
-          remainingSafeToSpend -= positiveDelta;
-        }
-        balanceByEnvelope.set(sched.envelope_id, currentBal);
-        entriesCreated += 1;
-        totalDrippedCents += amountCents;
-      }
-
+      currentBal += amountCents;
+      if (isProtected) protectedTotal += positiveDelta;
+      remainingSafeToSpend -= requiredSafeToSpend;
+      entriesCreated++;
+      totalDrippedCents += amountCents;
       runDate = nextDate;
     }
+    writes.push(
+      db
+        .prepare(
+          "UPDATE drip_schedules SET next_run_date=?,last_skipped_reason=?,updated_at=? WHERE id=?",
+        )
+        .bind(runDate, skippedReason, nowIso, sched.id),
+    );
   }
 
-  await db
-    .prepare(
-      `INSERT INTO sync_state (key, value, updated_at) VALUES ('last_drip_run_date', ?, ?)
+  writes.push(
+    db
+      .prepare(
+        `INSERT INTO sync_state (key, value, updated_at) VALUES ('last_drip_run_date', ?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    )
-    .bind(asOfDate, nowIso)
-    .run();
+      )
+      .bind(asOfDate, nowIso),
+  );
+  await commit(db, revision, writes);
 
   return {
     runDate: asOfDate,

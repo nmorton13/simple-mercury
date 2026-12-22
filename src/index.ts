@@ -1,3 +1,5 @@
+import { boundedBody, InputError, readJsonBody } from "./lib/validation.ts";
+import { isConflict } from "./lib/revision.ts";
 import { authorizeRequest, verifyMercuryWebhookSignature } from "./lib/auth.ts";
 import {
   archiveEnvelope,
@@ -16,7 +18,7 @@ import {
   upsertDripSchedule,
 } from "./lib/db.ts";
 import { createMercuryClient } from "./lib/mercury.ts";
-import { applyMercuryEvent, runFullSync } from "./lib/sync.ts";
+import { applyMercuryEvent, runFullSync, validEvent } from "./lib/sync.ts";
 import type {
   AccountRole,
   DripCadence,
@@ -68,21 +70,28 @@ function jsonResponse(data: unknown, status = 200): Response {
   );
 }
 
-async function readJsonBody<T>(request: Request): Promise<T> {
-  const contentLength = request.headers.get("Content-Length");
-  if (contentLength && Number(contentLength) > 1_000_000) {
-    throw new Error("Request body too large.");
-  }
-  return (await request.json()) as T;
+// Keep stale internal numbers for reconciliation and the historical breakdown,
+// but never publish a stale amount as available spending money.
+async function dashboardResponse(db: D1Database) {
+  const data = await getDashboardData(db);
+  if (data.sync.fresh) return data;
+  return { ...data, safe_to_spend: { ...data.safe_to_spend, safe_to_spend_cents: null } };
 }
 
 async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Response> {
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
+  const origin = request.headers.get("Origin");
+  if (
+    method !== "GET" &&
+    ((origin && origin !== url.origin) || request.headers.get("Sec-Fetch-Site") === "cross-site")
+  ) {
+    return jsonResponse({ error: "Forbidden" }, 403);
+  }
   try {
     if (method === "GET" && path === "/api/dashboard") {
-      const data = await getDashboardData(env.DB);
+      const data = await dashboardResponse(env.DB);
       return jsonResponse(data);
     }
 
@@ -92,7 +101,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       }
       const client = createMercuryClient(env.MERCURY_API_TOKEN, env.MERCURY_API_BASE);
       const result = await runFullSync(env.DB, client);
-      const dashboard = await getDashboardData(env.DB);
+      const dashboard = await dashboardResponse(env.DB);
       return jsonResponse({ ok: true, sync: result, dashboard });
     }
 
@@ -138,6 +147,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
         to_id: string;
         amount_cents: number;
         note?: string;
+        request_id?: string;
       }>(request);
       const result = await executeVirtualTransfer(env.DB, body);
       return jsonResponse({ ok: true, ...result }, 201);
@@ -145,7 +155,13 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
     if (method === "GET" && path === "/api/transactions") {
       const limitParam = url.searchParams.get("limit");
+      const before = url.searchParams.get("before");
+      const beforeId = url.searchParams.get("before_id");
+      if (!!before !== !!beforeId || (limitParam !== null && !/^[1-9]\d{0,2}$/.test(limitParam)))
+        throw new InputError("Invalid page parameters.");
       const transactions = await listTransactions(env.DB, {
+        before,
+        beforeId,
         envelopeId: url.searchParams.get("envelope_id"),
         accountRole: url.searchParams.get("account_role"),
         search: url.searchParams.get("search"),
@@ -210,13 +226,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     }
 
     if (method === "POST" && path === "/api/schedules/run") {
-      const body = request.headers.get("Content-Length")
-        ? await readJsonBody<{ as_of_date?: string }>(request).catch(() => ({}))
-        : {};
-      const result = await runDueDripsInDb(
-        env.DB,
-        "as_of_date" in body && typeof body.as_of_date === "string" ? body.as_of_date : undefined,
-      );
+      if (request.body) await readJsonBody(request);
+      const result = await runDueDripsInDb(env.DB);
       return jsonResponse({ ok: true, ...result });
     }
 
@@ -228,9 +239,18 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
     return jsonResponse({ error: "Not found" }, 404);
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Request failed";
-    console.error(JSON.stringify({ event: "api_error", path, method, message }));
-    return jsonResponse({ error: message }, 400);
+    if (err instanceof InputError) return jsonResponse({ error: err.message }, 400);
+    if (isConflict(err)) return jsonResponse({ error: "Budget changed. Refresh and retry." }, 409);
+    console.error(JSON.stringify({ event: "api_error", method }));
+    return jsonResponse(
+      {
+        error:
+          path === "/api/sync"
+            ? "Mercury sync failed. Balances may be stale."
+            : "Request failed. Please retry.",
+      },
+      500,
+    );
   }
 }
 
@@ -239,17 +259,14 @@ async function handleMercuryWebhook(request: Request, env: WorkerEnv): Promise<R
     return jsonResponse({ error: "Method not allowed" }, 405);
   }
 
-  const rawBody = await request.text();
+  const rawBody = await boundedBody(request).catch(() => null);
+  if (rawBody === null) return jsonResponse({ error: "Invalid webhook body" }, 400);
   const signature =
     request.headers.get("Mercury-Signature") ??
     request.headers.get("X-Mercury-Signature") ??
     request.headers.get("X-Signature");
 
-  const valid = await verifyMercuryWebhookSignature(
-    rawBody,
-    signature,
-    env.MERCURY_WEBHOOK_SECRET,
-  );
+  const valid = await verifyMercuryWebhookSignature(rawBody, signature, env.MERCURY_WEBHOOK_SECRET);
   if (!valid) {
     return jsonResponse({ error: "Invalid webhook signature" }, 401);
   }
@@ -265,12 +282,13 @@ async function handleMercuryWebhook(request: Request, env: WorkerEnv): Promise<R
     return jsonResponse({ error: "Invalid JSON payload" }, 400);
   }
 
-  if (!event.id || !event.resourceType || !event.resourceId) {
+  if (!validEvent(event)) {
     return jsonResponse({ error: "Missing required event fields" }, 400);
   }
 
   const client = createMercuryClient(env.MERCURY_API_TOKEN, env.MERCURY_API_BASE);
-  const result = await applyMercuryEvent(env.DB, client, event, "webhook");
+  const result = await applyMercuryEvent(env.DB, client, event, "webhook").catch(() => null);
+  if (!result) return jsonResponse({ error: "Reconciliation unavailable" }, 503);
   console.log(
     JSON.stringify({
       event: "webhook_processed",
@@ -299,7 +317,9 @@ export default {
       if (url.pathname.startsWith("/api/")) {
         return jsonResponse({ error: auth.error ?? "Unauthorized" }, auth.status);
       }
-      return withSecurityHeaders(new Response(auth.error ?? "Unauthorized", { status: auth.status }));
+      return withSecurityHeaders(
+        new Response(auth.error ?? "Unauthorized", { status: auth.status }),
+      );
     }
 
     if (url.pathname.startsWith("/api/")) {
@@ -317,19 +337,15 @@ export default {
   ): Promise<void> {
     ctx.waitUntil(
       (async () => {
-        if (env.MERCURY_API_TOKEN) {
-          try {
-            const client = createMercuryClient(env.MERCURY_API_TOKEN, env.MERCURY_API_BASE);
-            const syncRes = await runFullSync(env.DB, client);
-            console.log(JSON.stringify({ event: "cron_sync_complete", ...syncRes }));
-          } catch (err) {
-            console.error(
-              JSON.stringify({
-                event: "cron_sync_failed",
-                error: err instanceof Error ? err.message : String(err),
-              }),
-            );
-          }
+        if (!env.MERCURY_API_TOKEN) return;
+        try {
+          const client = createMercuryClient(env.MERCURY_API_TOKEN, env.MERCURY_API_BASE);
+          const syncRes = await runFullSync(env.DB, client);
+          console.log(JSON.stringify({ event: "cron_sync_complete", ...syncRes }));
+          if (!syncRes.complete) return;
+        } catch {
+          console.error("cron_sync_failed");
+          return;
         }
         const dripRes = await runDueDripsInDb(env.DB);
         console.log(JSON.stringify({ event: "cron_drips_complete", ...dripRes }));

@@ -1,3 +1,4 @@
+import { commit, readRevision, isConflict } from "./revision.ts";
 import { dollarsToCents, transactionCountsTowardBalance } from "./ledger.ts";
 import type { MercuryClient } from "./mercury.ts";
 import { matchTransactionToRule } from "./rules.ts";
@@ -20,11 +21,19 @@ function chooseDefaultRole(
   assignedRoles: Set<AccountRole>,
 ): AccountRole {
   const kind = account.kind.toLowerCase();
-  if (kind === "checking" && account.status === "active" && !assignedRoles.has("primary_checking")) {
+  if (
+    kind === "checking" &&
+    account.status === "active" &&
+    !assignedRoles.has("primary_checking")
+  ) {
     assignedRoles.add("primary_checking");
     return "primary_checking";
   }
-  if (kind === "savings" && account.status === "active" && !assignedRoles.has("protected_savings")) {
+  if (
+    kind === "savings" &&
+    account.status === "active" &&
+    !assignedRoles.has("protected_savings")
+  ) {
     assignedRoles.add("protected_savings");
     return "protected_savings";
   }
@@ -36,17 +45,13 @@ function buildTransactionUpsertStatement(
   txn: MercuryApiTransaction,
   accountRole: AccountRole,
   rules: ReadonlyArray<MerchantRuleRow>,
-  existingAssignment: {
-    envelope_id: string | null;
-    assignment_source: string | null;
-    matched_rule_id: string | null;
-  } | null,
   nowIso: string,
 ): D1PreparedStatement {
   const merchantName = extractMerchantName(txn);
-  let envelopeId = existingAssignment?.envelope_id ?? null;
-  let assignmentSource = existingAssignment?.assignment_source ?? null;
-  let matchedRuleId = existingAssignment?.matched_rule_id ?? null;
+  // Conflict clauses below preserve persisted assignments, including manual NULL.
+  let envelopeId: string | null = null;
+  let assignmentSource: string | null = null;
+  let matchedRuleId: string | null = null;
 
   const amountCents = dollarsToCents(txn.amount);
 
@@ -56,9 +61,7 @@ function buildTransactionUpsertStatement(
   // 2. Manual assignments are never overwritten by sync or rules.
   if (
     accountRole === "primary_checking" &&
-    transactionCountsTowardBalance({ status: txn.status, amount_cents: amountCents }) &&
-    assignmentSource !== "manual" &&
-    !envelopeId
+    transactionCountsTowardBalance({ status: txn.status, amount_cents: amountCents })
   ) {
     const matched = matchTransactionToRule(
       {
@@ -133,7 +136,7 @@ function buildTransactionUpsertStatement(
       envelopeId,
       assignmentSource,
       matchedRuleId,
-      JSON.stringify(txn),
+      "{}", // The normalized columns are sufficient; do not retain the entire bank payload.
       nowIso,
     );
 }
@@ -143,318 +146,338 @@ export interface FullSyncResult {
   transactionsSynced: number;
   eventsProcessed: number;
   syncedAt: string;
+  complete: boolean;
 }
 
-/**
- * Pulls Mercury accounts, recent transactions, and incremental events.
- * Zero network I/O happens inside D1 batch writes.
- */
-export async function runFullSync(
+const validText = (v: unknown): v is string => typeof v === "string" && !!v.trim();
+export function validEvent(ev: MercuryApiEvent): boolean {
+  return (
+    !!ev &&
+    [ev.id, ev.resourceId, ev.resourceType, ev.operationType, ev.occurredAt].every(validText) &&
+    (ev.resourceVersion == null || Number.isSafeInteger(ev.resourceVersion))
+  );
+}
+
+function accountSnapshot(accounts: MercuryApiAccount[]) {
+  const ids = new Set<string>();
+  return JSON.stringify(
+    accounts
+      .map((a) => {
+        if (![a.id, a.kind, a.status, a.nickname || a.name].every(validText) || ids.has(a.id)) {
+          throw new Error("Invalid account response");
+        }
+        ids.add(a.id);
+        return [
+          a.id,
+          a.kind,
+          a.status,
+          dollarsToCents(a.currentBalance),
+          dollarsToCents(a.availableBalance),
+        ];
+      })
+      .sort(),
+  );
+}
+
+function state(db: D1Database, key: string, value: string, at: string) {
+  return db
+    .prepare(
+      `INSERT INTO sync_state (key,value,updated_at) VALUES (?,?,?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+    )
+    .bind(key, value, at);
+}
+
+// A stable account endpoint can still lag the transaction endpoint. Compare the
+// checking movement against the changed subset (including newly hydrated rows).
+// A mismatch is not proof of an error (e.g. bank holds); require another full
+// observation before using it as spendable cash. Never invent a bank balance.
+async function checkingDiscrepancy(
+  db: D1Database,
+  previous: { id: string; available_balance_cents: number } | undefined,
+  accounts: MercuryApiAccount[],
+  transactions: Map<string, MercuryApiTransaction>,
+) {
+  if (!previous) return 0;
+  const account = accounts.find((a) => a.id === previous.id)!;
+  const old = await db
+    .prepare(
+      `SELECT COALESCE(SUM(amount_cents),0) AS total FROM mercury_transactions
+    WHERE account_id=? AND id IN (SELECT value FROM json_each(?))
+    AND (status='sent' OR (status='pending' AND amount_cents<0))`,
+    )
+    .bind(previous.id, JSON.stringify([...transactions.keys()]))
+    .first<{ total: number }>();
+  let net = -(old?.total ?? 0);
+  for (const t of transactions.values()) {
+    if (t.accountId !== previous.id) continue;
+    const amount = dollarsToCents(t.amount);
+    if (transactionCountsTowardBalance({ status: t.status, amount_cents: amount })) net += amount;
+  }
+  return dollarsToCents(account.availableBalance) - previous.available_balance_cents - net;
+}
+
+// Both delivery paths reconcile authoritative resources, never delayed balance
+// patches. Read accounts on either side of the fetch to detect movement mid-sync.
+async function reconcile(
   db: D1Database,
   client: MercuryClient,
-  now: Date = new Date(),
+  now: Date,
+  revision: number,
+  delivery?: { event: MercuryApiEvent; source: "events_api" | "webhook" },
 ): Promise<FullSyncResult> {
-  const nowIso = now.toISOString();
-
-  // 1. Read local state needed before network calls
-  const [existingAccountsRes, rulesRes, cursorRow] = await Promise.all([
-    db.prepare("SELECT id, role FROM mercury_accounts").all<{ id: string; role: AccountRole }>(),
-    db.prepare("SELECT * FROM merchant_rules WHERE active = 1").all<MerchantRuleRow>(),
-    db
-      .prepare("SELECT value FROM sync_state WHERE key = 'events_cursor'")
-      .first<{ value: string }>(),
-  ]);
-
-  const existingRoleById = new Map<string, AccountRole>();
-  const assignedRoles = new Set<AccountRole>();
-  for (const row of existingAccountsRes.results) {
-    existingRoleById.set(row.id, row.role);
-    if (row.role !== "ignored") assignedRoles.add(row.role);
-  }
-  const activeRules = rulesRes.results;
-
-  // 2. Perform all Mercury read-only network I/O before writing to D1
-  let accounts: MercuryApiAccount[];
-  let transactions: MercuryApiTransaction[];
-  let eventsResult: { events: MercuryApiEvent[]; nextCursor: string | null };
-
-  try {
-    [accounts, transactions, eventsResult] = await Promise.all([
-      client.getAccounts(),
-      client.getTransactions({ limit: 100, maxPages: 3 }),
-      client.getEvents({ startCursor: cursorRow?.value ?? null, limit: 100, maxPages: 3 }),
-    ]);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    await db
-      .prepare(
-        `INSERT INTO sync_state (key, value, updated_at) VALUES ('last_sync_error', ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      )
-      .bind(message.slice(0, 500), nowIso)
-      .run();
-    throw err;
-  }
-
-  // 3. Read existing assignments for fetched transactions
-  const existingAssignments = new Map<
-    string,
-    { envelope_id: string | null; assignment_source: string | null; matched_rule_id: string | null }
-  >();
-  if (transactions.length > 0) {
-    const existingTxns = await db
-      .prepare("SELECT id, envelope_id, assignment_source, matched_rule_id FROM mercury_transactions")
-      .all<{
-        id: string;
-        envelope_id: string | null;
-        assignment_source: string | null;
-        matched_rule_id: string | null;
-      }>();
-    for (const row of existingTxns.results) {
-      existingAssignments.set(row.id, row);
-    }
-  }
-
-  // 4. Commit all state updates in atomic D1 batch
-  const stmts: D1PreparedStatement[] = [];
-
-  const roleByAccountId = new Map<string, AccountRole>();
-  for (const acct of accounts) {
-    const role = existingRoleById.get(acct.id) ?? chooseDefaultRole(acct, assignedRoles);
-    roleByAccountId.set(acct.id, role);
-    stmts.push(
+  const at = now.toISOString();
+  const existing = await db
+    .prepare("SELECT id, role, available_balance_cents FROM mercury_accounts")
+    .all<{ id: string; role: AccountRole; available_balance_cents: number }>();
+  const roles = new Map(existing.results.map((a) => [a.id, a.role]));
+  const assigned = new Set(roles.values());
+  const rules = await db
+    .prepare(
+      `SELECT r.* FROM merchant_rules r JOIN envelopes e ON r.envelope_id=e.id
+    WHERE r.active=1 AND e.archived_at IS NULL AND e.account_role='primary_checking'`,
+    )
+    .all<MerchantRuleRow>();
+  const cursor = await db
+    .prepare("SELECT value FROM sync_state WHERE key='events_cursor'")
+    .first<{ value: string }>();
+  const accounts = await client.getAccounts();
+  const snapshot = accountSnapshot(accounts);
+  const currentRoles = new Map<string, AccountRole>();
+  const writes: D1PreparedStatement[] = [];
+  for (const a of accounts) {
+    const role = roles.get(a.id) ?? chooseDefaultRole(a, assigned);
+    if (
+      role !== "ignored" &&
+      (a.status !== "active" ||
+        a.kind.toLowerCase() !== (role === "primary_checking" ? "checking" : "savings"))
+    )
+      throw new Error("Inactive budget account");
+    currentRoles.set(a.id, role);
+    writes.push(
       db
         .prepare(
-          `INSERT INTO mercury_accounts (
-            id, name, kind, status, role, current_balance_cents, available_balance_cents, last_synced_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name,
-            kind = excluded.kind,
-            status = excluded.status,
-            current_balance_cents = excluded.current_balance_cents,
-            available_balance_cents = excluded.available_balance_cents,
-            last_synced_at = excluded.last_synced_at`,
+          `INSERT INTO mercury_accounts
+      (id,name,kind,status,role,current_balance_cents,available_balance_cents,last_synced_at)
+      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,
+      status=excluded.status,current_balance_cents=excluded.current_balance_cents,
+      available_balance_cents=excluded.available_balance_cents,last_synced_at=excluded.last_synced_at`,
         )
         .bind(
-          acct.id,
-          acct.nickname || acct.name,
-          acct.kind,
-          acct.status,
+          a.id,
+          a.nickname || a.name,
+          a.kind,
+          a.status,
           role,
-          dollarsToCents(acct.currentBalance),
-          dollarsToCents(acct.availableBalance),
-          nowIso,
+          dollarsToCents(a.currentBalance),
+          dollarsToCents(a.availableBalance),
+          at,
         ),
     );
   }
-
-  for (const txn of transactions) {
-    const role = roleByAccountId.get(txn.accountId);
-    if (!role) continue;
-    stmts.push(
-      buildTransactionUpsertStatement(
-        db,
-        txn,
-        role,
-        activeRules,
-        existingAssignments.get(txn.id) ?? null,
-        nowIso,
-      ),
-    );
+  if (
+    !assigned.has("primary_checking") ||
+    existing.results.some((a) => a.role !== "ignored" && !currentRoles.has(a.id))
+  ) {
+    throw new Error("Missing budget account");
   }
-
-  for (const ev of eventsResult.events) {
-    stmts.push(
+  // Bound detail calls to fit Worker subrequest limits. A partial page sequence
+  // cannot enable funding. Webhook deliveries never advance the pull cursor.
+  const page = delivery
+    ? { events: [delivery.event], nextCursor: null, hasMore: false }
+    : await client.getEvents({ startCursor: cursor?.value ?? null, limit: 25, maxPages: 1 });
+  if (!page.events.every(validEvent)) throw new Error("Invalid event");
+  const byId = new Map(page.events.map((e) => [e.id, e]));
+  if (byId.size) {
+    const seen = await db
+      .prepare(
+        `SELECT id FROM mercury_events WHERE id IN (${Array(byId.size).fill("?").join(",")})`,
+      )
+      .bind(...byId.keys())
+      .all<{ id: string }>();
+    for (const row of seen.results) byId.delete(row.id);
+  }
+  const recent = await client.getTransactions({ limit: 100, maxPages: 3 });
+  const txns = new Map(recent.map((t) => [t.id, t]));
+  const repairs = await db
+    .prepare("SELECT resource_id FROM pending_reconciliation LIMIT 11")
+    .all<{ resource_id: string }>();
+  const details = new Set<string>();
+  if (!delivery)
+    for (const { resource_id } of repairs.results.slice(0, 10)) {
+      details.add(resource_id);
+      writes.push(
+        db.prepare("DELETE FROM pending_reconciliation WHERE resource_id=?").bind(resource_id),
+      );
+    }
+  for (const ev of byId.values()) {
+    if (ev.resourceType === "transaction") details.add(ev.resourceId);
+    if (
+      ["checkingAccount", "savingsAccount"].includes(ev.resourceType) &&
+      !currentRoles.has(ev.resourceId)
+    ) {
+      throw new Error("Missing event account");
+    }
+  }
+  await Promise.all(
+    [...details].map(async (id) => {
+      const t = await client.getTransaction(id);
+      if (!t || t.id !== id) throw new Error("Transaction reconciliation incomplete");
+      txns.set(id, t);
+    }),
+  );
+  for (const t of txns.values()) {
+    const role = currentRoles.get(t.accountId);
+    if (!role || ![t.id, t.createdAt, t.status].every(validText))
+      throw new Error("Invalid transaction");
+    writes.push(buildTransactionUpsertStatement(db, t, role, rules.results, at));
+  }
+  if (snapshot !== accountSnapshot(await client.getAccounts()))
+    throw new Error("Balances changed during sync");
+  for (const ev of byId.values()) {
+    writes.push(
       db
         .prepare(
-          `INSERT OR IGNORE INTO mercury_events (
-            id, source, resource_type, resource_id, operation_type,
-            resource_version, occurred_at, changed_paths_json,
-            merge_patch_json, previous_values_json, processed_at
-          ) VALUES (?, 'events_api', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO mercury_events
+      (id,source,resource_type,resource_id,operation_type,resource_version,occurred_at,processed_at)
+      VALUES (?,?,?,?,?,?,?,?)`,
         )
         .bind(
           ev.id,
+          delivery?.source ?? "events_api",
           ev.resourceType,
           ev.resourceId,
           ev.operationType,
           ev.resourceVersion ?? null,
           ev.occurredAt,
-          ev.changedPaths ? JSON.stringify(ev.changedPaths) : null,
-          ev.mergePatch ? JSON.stringify(ev.mergePatch) : null,
-          ev.previousValues ? JSON.stringify(ev.previousValues) : null,
-          nowIso,
+          at,
         ),
     );
   }
-
-  if (eventsResult.nextCursor) {
-    stmts.push(
-      db
-        .prepare(
-          `INSERT INTO sync_state (key, value, updated_at) VALUES ('events_cursor', ?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        )
-        .bind(eventsResult.nextCursor, nowIso),
+  if (page.nextCursor) writes.push(state(db, "events_cursor", page.nextCursor, at));
+  // A repair may also appear in recent transactions before its queue turn.
+  // Exclude historical rehydrations from both sides of the movement comparison,
+  // but never suppress a newly delivered event for the same transaction.
+  const movements = new Map(txns);
+  if (repairs.results.length) {
+    const live = new Set(
+      [...byId.values()].filter((e) => e.resourceType === "transaction").map((e) => e.resourceId),
     );
-  }
-
-  stmts.push(
-    db
+    const historical = await db
       .prepare(
-        `INSERT INTO sync_state (key, value, updated_at) VALUES ('last_full_sync_at', ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        `SELECT resource_id FROM pending_reconciliation
+      WHERE resource_id IN (SELECT value FROM json_each(?))`,
       )
-      .bind(nowIso, nowIso),
-    db.prepare("DELETE FROM sync_state WHERE key = 'last_sync_error'"),
-  );
-
-  if (stmts.length > 0) {
-    await db.batch(stmts);
+      .bind(JSON.stringify([...txns.keys()]))
+      .all<{ resource_id: string }>();
+    for (const { resource_id } of historical.results)
+      if (!live.has(resource_id)) movements.delete(resource_id);
   }
-
+  const delta = await checkingDiscrepancy(
+    db,
+    existing.results.find((a) => a.role === "primary_checking"),
+    accounts,
+    movements,
+  );
+  // Carry an unmatched movement across requests: immediately pressing Sync again
+  // must not certify the same lagging account. A complementary update cancels it.
+  const pending = await db
+    .prepare("SELECT value,updated_at FROM sync_state WHERE key='checking_discrepancy'")
+    .first<{ value: string; updated_at: string }>();
+  const discrepancy = Number(pending?.value ?? 0) + delta;
+  // Require a separate clean pull after the final repair batch.
+  const caughtUp = !page.hasMore && repairs.results.length === 0;
+  const confirmedHold =
+    !delivery &&
+    caughtUp &&
+    delta === 0 &&
+    pending &&
+    now.getTime() - Date.parse(pending.updated_at) >= 300_000;
+  const matched = discrepancy === 0 || !!confirmedHold;
+  if (matched && pending)
+    writes.push(db.prepare("DELETE FROM sync_state WHERE key='checking_discrepancy'"));
+  if (!matched && delta !== 0)
+    writes.push(state(db, "checking_discrepancy", String(discrepancy), at));
+  const complete = matched && caughtUp;
+  if (!matched) {
+    writes.push(
+      state(
+        db,
+        "last_sync_error",
+        "Checking and transaction changes do not yet agree. Retry sync in five minutes.",
+        at,
+      ),
+    );
+  } else if (!delivery) {
+    if (complete)
+      writes.push(
+        state(db, "last_full_sync_at", at, at),
+        db.prepare("DELETE FROM sync_state WHERE key='last_sync_error'"),
+      );
+    else
+      writes.push(
+        state(
+          db,
+          "last_sync_error",
+          "Catching up on Mercury history. Sync again before funding.",
+          at,
+        ),
+      );
+  }
+  await commit(db, revision, writes);
   return {
     accountsSynced: accounts.length,
-    transactionsSynced: transactions.length,
-    eventsProcessed: eventsResult.events.length,
-    syncedAt: nowIso,
+    transactionsSynced: txns.size,
+    eventsProcessed: byId.size,
+    syncedAt: at,
+    complete,
   };
 }
 
-/**
- * Shared idempotent event handler used by both Mercury Webhooks (push) and Events API (pull).
- * Hydrates full transaction details from Mercury when a transaction event arrives so
- * merchant rules have access to counterpartyName, merchant, and accountId.
- */
+async function synchronize(
+  db: D1Database,
+  client: MercuryClient,
+  now: Date,
+  delivery?: { event: MercuryApiEvent; source: "events_api" | "webhook" },
+) {
+  for (let attempt = 0; ; attempt++) {
+    const revision = await readRevision(db);
+    try {
+      return await reconcile(db, client, now, revision, delivery);
+    } catch (err) {
+      if (isConflict(err)) {
+        if (attempt < 1) continue;
+        throw err;
+      }
+      // Do not expose bank responses or overwrite a newer successful snapshot.
+      await commit(db, revision, [
+        state(
+          db,
+          "last_sync_error",
+          "Reconciliation failed. Sync again before funding.",
+          now.toISOString(),
+        ),
+      ]);
+      throw err;
+    }
+  }
+}
+
+export function runFullSync(db: D1Database, client: MercuryClient, now = new Date()) {
+  return synchronize(db, client, now);
+}
+
 export async function applyMercuryEvent(
   db: D1Database,
   client: MercuryClient,
   event: MercuryApiEvent,
   source: "events_api" | "webhook",
-  now: Date = new Date(),
-): Promise<{ applied: boolean; deduplicated: boolean }> {
-  const existing = await db
-    .prepare("SELECT id FROM mercury_events WHERE id = ?")
-    .bind(event.id)
-    .first<{ id: string }>();
-
-  if (existing) {
+  now = new Date(),
+) {
+  if (!validEvent(event)) throw new Error("Invalid event");
+  if (await db.prepare("SELECT id FROM mercury_events WHERE id=?").bind(event.id).first()) {
     return { applied: false, deduplicated: true };
   }
-
-  const nowIso = now.toISOString();
-  const stmts: D1PreparedStatement[] = [];
-
-  if (event.resourceType === "transaction") {
-    const [fullTxn, rulesRes, existingTxn] = await Promise.all([
-      client.getTransaction(event.resourceId),
-      db.prepare("SELECT * FROM merchant_rules WHERE active = 1").all<MerchantRuleRow>(),
-      db
-        .prepare(
-          "SELECT id, envelope_id, assignment_source, matched_rule_id FROM mercury_transactions WHERE id = ?",
-        )
-        .bind(event.resourceId)
-        .first<{
-          id: string;
-          envelope_id: string | null;
-          assignment_source: string | null;
-          matched_rule_id: string | null;
-        }>(),
-    ]);
-
-    if (fullTxn) {
-      // Ensure parent account exists before inserting transaction
-      let acct = await db
-        .prepare("SELECT id, role FROM mercury_accounts WHERE id = ?")
-        .bind(fullTxn.accountId)
-        .first<{ id: string; role: AccountRole }>();
-      if (!acct) {
-        await runFullSync(db, client, now);
-        acct = await db
-          .prepare("SELECT id, role FROM mercury_accounts WHERE id = ?")
-          .bind(fullTxn.accountId)
-          .first<{ id: string; role: AccountRole }>();
-      }
-      stmts.push(
-        buildTransactionUpsertStatement(
-          db,
-          fullTxn,
-          acct?.role ?? "ignored",
-          rulesRes.results,
-          existingTxn ?? null,
-          nowIso,
-        ),
-      );
-    } else if (existingTxn && event.mergePatch) {
-      const patch = event.mergePatch;
-      const amountCents =
-        typeof patch.amount === "number" ? dollarsToCents(patch.amount) : null;
-      const status = typeof patch.status === "string" ? patch.status : null;
-      const postedAt = typeof patch.postedAt === "string" ? patch.postedAt : null;
-
-      stmts.push(
-        db
-          .prepare(
-            `UPDATE mercury_transactions
-             SET amount_cents = COALESCE(?, amount_cents),
-                 status = COALESCE(?, status),
-                 posted_at = COALESCE(?, posted_at),
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .bind(amountCents, status, postedAt, nowIso, event.resourceId),
-      );
-    }
-  } else if (
-    (event.resourceType === "checkingAccount" || event.resourceType === "savingsAccount") &&
-    event.mergePatch
-  ) {
-    const patch = event.mergePatch;
-    const currentCents =
-      typeof patch.currentBalance === "number" ? dollarsToCents(patch.currentBalance) : null;
-    const availableCents =
-      typeof patch.availableBalance === "number" ? dollarsToCents(patch.availableBalance) : null;
-
-    if (currentCents !== null || availableCents !== null) {
-      stmts.push(
-        db
-          .prepare(
-            `UPDATE mercury_accounts
-             SET current_balance_cents = COALESCE(?, current_balance_cents),
-                 available_balance_cents = COALESCE(?, available_balance_cents),
-                 last_synced_at = ?
-             WHERE id = ?`,
-          )
-          .bind(currentCents, availableCents, nowIso, event.resourceId),
-      );
-    }
-  }
-
-  stmts.push(
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO mercury_events (
-          id, source, resource_type, resource_id, operation_type,
-          resource_version, occurred_at, changed_paths_json,
-          merge_patch_json, previous_values_json, processed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        event.id,
-        source,
-        event.resourceType,
-        event.resourceId,
-        event.operationType,
-        event.resourceVersion ?? null,
-        event.occurredAt,
-        event.changedPaths ? JSON.stringify(event.changedPaths) : null,
-        event.mergePatch ? JSON.stringify(event.mergePatch) : null,
-        event.previousValues ? JSON.stringify(event.previousValues) : null,
-        nowIso,
-      ),
-  );
-
-  await db.batch(stmts);
-  return { applied: true, deduplicated: false };
+  const result = await synchronize(db, client, now, { event, source });
+  return { applied: result.eventsProcessed > 0, deduplicated: result.eventsProcessed === 0 };
 }

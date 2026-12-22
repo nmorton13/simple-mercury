@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { authorizeRequest, verifyMercuryWebhookSignature } from "../src/lib/auth.ts";
 import {
+  firstRunOnOrAfter,
   computeDripAmountCents,
   countRemainingPeriods,
   nextRunDateIso,
@@ -314,7 +315,7 @@ describe("Auth and Mercury webhook HMAC verification", () => {
   it("verifies valid HMAC-SHA256 webhook signatures and rejects tampered payloads", async () => {
     const secret = "whsec_test_secret_123";
     const body = JSON.stringify({ id: "ev_1", resourceType: "transaction", resourceId: "tx_1" });
-    const timestamp = "1734800000";
+    const timestamp = String(Math.floor(Date.now() / 1000));
     const key = await crypto.subtle.importKey(
       "raw",
       new TextEncoder().encode(secret),
@@ -366,11 +367,19 @@ describe("Auth and Mercury webhook HMAC verification", () => {
         .replace(/\//g, "_")
         .replace(/=+$/, "");
 
-    async function signJwt(payload: Record<string, unknown>, tamper = false): Promise<string> {
+    async function signJwt(
+      payload: Record<string, unknown>,
+      tamper = false,
+      signingKid = kid,
+    ): Promise<string> {
       const header = toBase64Url(
-        new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT", kid })),
+        new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT", kid: signingKid })),
       );
-      const body = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+      const body = toBase64Url(
+        new TextEncoder().encode(
+          JSON.stringify({ iss: "https://testteam.cloudflareaccess.com", ...payload }),
+        ),
+      );
       const sigBuf = await crypto.subtle.sign(
         "RSASSA-PKCS1-v1_5",
         keyPair.privateKey,
@@ -385,11 +394,12 @@ describe("Auth and Mercury webhook HMAC verification", () => {
 
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        new Response(JSON.stringify({ keys: [{ ...pubJwk, kid, alg: "RS256" }] }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ keys: [{ ...pubJwk, kid, alg: "RS256" }] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
       ),
     );
 
@@ -413,6 +423,13 @@ describe("Auth and Mercury webhook HMAC verification", () => {
       env,
     );
     expect(okRes.ok).toBe(true);
+    const noOwner = await authorizeRequest(
+      new Request("https://budget.example.com", {
+        headers: { "Cf-Access-Jwt-Assertion": goodJwt },
+      }),
+      { ...env, OWNER_EMAIL: "" },
+    );
+    expect(noOwner.ok).toBe(false);
     expect(okRes.mode).toBe("cloudflare_access");
     expect(okRes.email).toBe("owner@example.com");
 
@@ -493,5 +510,42 @@ describe("Auth and Mercury webhook HMAC verification", () => {
     );
     expect(tamperedRes.ok).toBe(false);
     expect(tamperedRes.status).toBe(401);
+
+    // Simulate a newly advertised key ID while the old keyset is still cached.
+    const rotated = vi.fn(async () =>
+      Response.json({ keys: [{ ...pubJwk, kid: "rotated", alg: "RS256" }] }),
+    );
+    vi.stubGlobal("fetch", rotated);
+    const requestWithKid = async (id: string) => {
+      const token = await signJwt(
+        { aud: [env.ACCESS_AUD], email: "owner@example.com", exp: futureExp },
+        false,
+        id,
+      );
+      return authorizeRequest(
+        new Request("https://budget.example.com/api/dashboard", {
+          headers: { "Cf-Access-Jwt-Assertion": token },
+        }),
+        env,
+      );
+    };
+    expect((await requestWithKid("rotated")).ok).toBe(true);
+    expect((await requestWithKid("unknown")).ok).toBe(false);
+    expect((await requestWithKid("another")).ok).toBe(false);
+    expect(rotated).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("prospective schedule anchors", () => {
+  it("matches cadence stepping for past, current and future dates", () => {
+    for (const cadence of ["daily", "weekly", "biweekly", "semimonthly", "monthly"] as const) {
+      for (const anchor of ["2000-01-31", "2024-02-29", "2024-03-15", "2025-04-20"]) {
+        for (const date of ["2024-02-29", "2024-03-01", "2024-03-15", "2024-03-16", "2024-03-31"]) {
+          let due = anchor;
+          while (due < date) due = nextRunDateIso(due, cadence, anchor);
+          expect(firstRunOnOrAfter(anchor, cadence, anchor, date)).toBe(due);
+        }
+      }
+    }
   });
 });

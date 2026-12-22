@@ -13,9 +13,9 @@ SimpleMercury is a single-owner, Simple Bank–inspired envelope budgeting app r
    Overspent envelopes display negative balances while Safe-to-Spend strictly reflects actual remaining Checking cash. Moving funds virtually into Protected Goals reserves them immediately and increments the Mercury Savings sweep reminder; once the real Checking-to-Savings transfer settles in Mercury, Safe-to-Spend remains unchanged with zero drift.
 4. **Savings Isolation:** `Mercury Savings` (`role = 'protected_savings'`) transactions never mix with Checking spending envelopes, and excess Savings balances or interest never inflate Checking Safe-to-Spend.
 5. **Manual Assignment Wins:** Auto-matching merchant rules only assign transactions where `assignment_source IS NULL`. A user's manual envelope assignment (`assignment_source = 'manual'`) is never overwritten by sync or rules.
-6. **Idempotent Sync & Drips:** Events deduplicate by `mercury_events.id`; scheduled drips deduplicate by `UNIQUE(schedule_id, run_key)`. Re-running sync, webhooks, or cron is always safe.
+6. **Idempotent Sync & Drips:** Events deduplicate by `mercury_events.id`; scheduled drips deduplicate by `UNIQUE(schedule_id, run_key)`. A repeated transfer with the same `request_id` and payload returns the original group.
 7. **Zero Network I/O in DB Transactions:** Mercury HTTP calls complete before atomic D1 batch writes begin.
-8. **Fail-Closed Auth, Disabled `workers.dev`, & Verified Webhooks:** Production Access JWT verification fails closed on UI and `/api/*` and checks `OWNER_EMAIL`/`ALLOWED_EMAILS` (supports comma-separated household emails). Production config sets `workers_dev: false` and `preview_urls: false` so traffic enters strictly through the Access-protected custom domain. Local dev bypass requires explicit `DEV_AUTH_BYPASS=true` with no Access config set. `/webhooks/mercury` rejects requests failing Web Crypto HMAC-SHA256 verification. All responses carry strict security headers (`CSP`, `HSTS`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`).
+8. **Fail-Closed Auth, Disabled `workers.dev`, & Verified Webhooks:** Production Access JWT verification fails closed on UI and `/api/*` and checks `OWNER_EMAIL`/`ALLOWED_EMAILS` (supports comma-separated household emails). Production config sets `workers_dev: false` and `preview_urls: false` so traffic enters strictly through the Access-protected custom domain. Local dev bypass on loopback hosts requires explicit `DEV_AUTH_BYPASS=true` with no Access config set. `/webhooks/mercury` rejects requests failing Web Crypto HMAC-SHA256 verification. All responses carry strict security headers (`CSP`, `HSTS`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`).
 
 ## Data Flow
 
@@ -40,7 +40,7 @@ flowchart LR
 
 ### Write Paths
 - `POST /api/sync` & Cron sync — Pulls Mercury accounts, incremental `/events` cursor, and hydrates new/changed transactions; applies deterministic merchant rules to unassigned transactions.
-- `POST /webhooks/mercury` — Verifies HMAC-SHA256 signature, records event in `mercury_events`, hydrates referenced resource if needed, updates balances/transactions via the same handler as pull sync.
+- `POST /webhooks/mercury` — Verifies HMAC-SHA256 signature, hydrates the referenced transaction, then commits balances, transactions and event receipt together using the shared reconciler.
 - `POST /api/envelopes`, `PATCH /api/envelopes/:id` — Creates or edits virtual envelopes.
 - `POST /api/transfers` — Writes paired atomic `ledger_entries` (Safe-to-Spend ↔ Envelope or Envelope ↔ Envelope).
 - `PATCH /api/transactions/:id/envelope` — Sets `assignment_source = 'manual'` and optionally upserts a `merchant_rules` entry.
@@ -49,9 +49,17 @@ flowchart LR
 ### Lifecycle Cascades
 - **Archiving an envelope:** Computes its current balance; if positive, appends an `archive_release` ledger entry returning the balance to Safe-to-Spend, pauses any active `drip_schedules` on that envelope, disables `merchant_rules` pointing to it, and preserves historical `mercury_transactions` and `ledger_entries`.
 - **Deleting a merchant rule:** Stops future auto-matching without altering past transaction assignments.
-- **Mercury transaction state changes:** Pending → `sent` (with optional tip amount adjustment) or `cancelled`/`failed` updates `mercury_transactions` in place; derived envelope balances and Safe-to-Spend recalculate automatically with zero repair jobs.
+- **Mercury transaction state changes:** Pending → `sent` (with optional tip amount adjustment) or `cancelled`/`failed` updates `mercury_transactions` in place; derived envelope balances and Safe-to-Spend recalculate on reconciliation.
 
 ### Side Channels & Failure Modes
 - Unauthorized requests to UI or `/api/*` return `401`/`403` generically without leaking account data.
 - Invalid webhook signatures return `401` before parsing business logic.
 - Unreachable Mercury API during sync leaves existing D1 balances intact and surfaces `last_sync_error` in dashboard status rather than zeroing balances.
+
+## Reconciliation and consistency
+
+- All Worker budget writes start a D1 batch with a compare-and-swap against `budget_revision`. The named `budget_conflict` CHECK rolls back a stale batch. Clients should refresh on HTTP 409. Direct SQL writes outside the Worker do not participate in this protocol.
+- Pull and push fetch current account balances before and after recent transaction and event-detail reads. A changing account snapshot, missing tracked account or failed hydration aborts reconciliation. Delayed event patches are not trusted as current balances. Only pull can advance the cursor and certify freshness. Legacy repair rows without new events are excluded from the Checking movement comparison; a separate clean pull must follow the final repair batch. Successful partial batches retain progress but do not certify freshness.
+- Mercury endpoints are not a transactional snapshot. Comparing Checking movements with changed eligible transactions detects some endpoint lag, not every possible timing discrepancy. `sync.fresh` indicates an error-free, confirmed full sync within 25 hours; public `safe_to_spend_cents` is null otherwise. See README for catch-up behavior.
+- A manual assignment with a null envelope is a deliberate Safe-to-Spend selection. Only eligible Checking transactions without an assignment source can be auto-matched. Rule deletion disables future matches; schedule deletion archives the schedule without removing ledger history. New and edited schedules use past anchors only to establish cadence; they never backfill dates before creation or edit. Existing due schedules still catch up after missed runs.
+- `GET /api/transactions` orders by `(created_at, id)` descending; pass `before` and `before_id` from the last row together to continue. New syncs retain normalized fields rather than raw transaction payloads or event patches. Existing historical records and backups may still contain these data.

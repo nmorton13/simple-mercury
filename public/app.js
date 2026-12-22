@@ -1,3 +1,5 @@
+import {formatMoney,formatSignedMoney,dollarsToCents,formatShortDate,formatSyncTime,escapeHtml} from "./format.js";
+import {api} from "./api.js";
 const SAFE_TO_SPEND_ID = "safe_to_spend";
 const PROTECTED_GOALS_DEFAULT_ID = "protected_goals_default";
 
@@ -11,76 +13,17 @@ const state = {
 
 const $ = (sel) => document.querySelector(sel);
 
-function formatMoney(cents) {
-  const n = Number(cents || 0);
-  const sign = n < 0 ? "-" : "";
-  const abs = Math.abs(n);
-  return `${sign}$${(abs / 100).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function formatSignedMoney(cents) {
-  const n = Number(cents || 0);
-  if (n > 0) return `+${formatMoney(n)}`;
-  return formatMoney(n);
-}
-
-function dollarsToCents(raw) {
-  const parsed = Number.parseFloat(String(raw));
-  if (!Number.isFinite(parsed)) return 0;
-  return Math.round(parsed * 100);
-}
-
-function formatShortDate(iso) {
-  if (!iso) return "";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso.slice(0, 10);
-  return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-}
-
-function formatSyncTime(iso) {
-  if (!iso) return "Not synced yet";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return "Synced";
-  return `Synced ${dt.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`;
-}
-
-function escapeHtml(text) {
-  return String(text ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
 function showBanner(message, type = "info") {
   const el = $("#banner");
   el.textContent = message;
   el.className = `banner ${type === "error" ? "is-error" : type === "success" ? "is-success" : ""}`;
   el.hidden = false;
+  window.clearTimeout(showBanner._timer);
   if (type !== "error") {
-    window.clearTimeout(showBanner._timer);
     showBanner._timer = window.setTimeout(() => {
       el.hidden = true;
     }, 4500);
   }
-}
-
-async function api(path, options = {}) {
-  const res = await fetch(path, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
-  }
-  return data;
 }
 
 async function refreshAll() {
@@ -123,18 +66,19 @@ function render() {
 
   // Sync status
   const syncEl = $("#sync-status");
+  $("#btn-run-drips").disabled = !d.sync?.fresh;
   if (d.sync?.last_sync_error) {
     syncEl.textContent = "Sync error";
     showBanner(`Last Mercury sync failed: ${d.sync.last_sync_error}`, "error");
   } else {
-    syncEl.textContent = formatSyncTime(d.sync?.last_full_sync_at);
+    syncEl.textContent = (d.sync?.fresh ? "" : "Stale · ") + formatSyncTime(d.sync?.last_full_sync_at);
   }
 
   // Checking & Safe-to-Spend
   $("#checking-name").textContent = d.checking ? d.checking.name : "Mercury Checking (not synced yet)";
   const sts = d.safe_to_spend;
   const stsEl = $("#sts-amount");
-  stsEl.textContent = formatMoney(sts.safe_to_spend_cents);
+  stsEl.textContent = d.sync?.fresh ? formatMoney(sts.safe_to_spend_cents) : "Sync needed";
   stsEl.classList.toggle("is-negative", sts.safe_to_spend_cents < 0);
 
   const pendingEl = $("#pending-in-note");
@@ -147,7 +91,7 @@ function render() {
 
   $("#math-available").textContent = formatMoney(sts.checking_available_cents);
   $("#math-reserved").textContent = `-${formatMoney(sts.reserved_in_envelopes_cents)}`;
-  $("#math-sts").textContent = formatMoney(sts.safe_to_spend_cents);
+  $("#math-sts").textContent = stsEl.textContent;
 
   const sweepRow = $("#math-sweep-row");
   if (sts.pending_sweep_to_savings_cents > 0) {
@@ -554,13 +498,14 @@ function openTransferModal(defaultFrom = SAFE_TO_SPEND_ID, defaultTo = "") {
 
   const options =
     `<optgroup label="Checking pool">` +
-    `<option value="${SAFE_TO_SPEND_ID}">Safe-to-Spend (${formatMoney(state.dashboard.safe_to_spend.safe_to_spend_cents)})</option>` +
+    `<option value="${SAFE_TO_SPEND_ID}">Safe-to-Spend (${state.dashboard.sync.fresh ? formatMoney(state.dashboard.safe_to_spend.safe_to_spend_cents) : "Sync needed"})</option>` +
     checkingOpts +
     `</optgroup>` +
     `<optgroup label="Protected Goals">` +
     protectedOpts +
     `</optgroup>`;
 
+  $("#transfer-form").dataset.requestId = crypto.randomUUID();
   const fromSel = $("#transfer-from");
   const toSel = $("#transfer-to");
   fromSel.innerHTML = options;
@@ -835,11 +780,13 @@ $("#btn-sync").addEventListener("click", async () => {
     const res = await api("/api/sync", { method: "POST" });
     state.dashboard = res.dashboard;
     render();
+    if (!res.sync.complete) return;
     showBanner(
       `Synced ${res.sync.accountsSynced} account(s) and ${res.sync.transactionsSynced} transaction(s) from Mercury.`,
       "success",
     );
   } catch (err) {
+    await refreshAll().catch(()=>{});
     showBanner(err.message, "error");
   } finally {
     btn.disabled = false;
@@ -875,6 +822,7 @@ $("#transfer-form").addEventListener("submit", async (ev) => {
     await api("/api/transfers", {
       method: "POST",
       body: JSON.stringify({
+        request_id: $("#transfer-form").dataset.requestId,
         from_id: $("#transfer-from").value,
         to_id: $("#transfer-to").value,
         amount_cents: cents,

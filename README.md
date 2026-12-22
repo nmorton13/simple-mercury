@@ -14,7 +14,7 @@ SimpleMercury is a single-owner, Simple Bank–inspired envelope budgeting web a
 See [ARCHITECTURE.md](ARCHITECTURE.md) for invariants, data-flow diagrams, and the full trust-boundary surface map.
 
 ## Prerequisites
-- **Node.js 20+** and `npm`
+- **Node.js 22.13+ (22.x) or 24 LTS** and `npm`
 - A **Mercury Bank** account with a **Read-Only** API token (Mercury Dashboard → **Settings → API** → create a Read-Only token; tokens begin with `secret-token:`)
 - A **Cloudflare** account with a custom domain zone if you want to deploy behind Cloudflare Access (Cloudflare's free tier covers Workers, D1, Cron Triggers, and single-owner Access)
 
@@ -48,7 +48,7 @@ npm run types
 npm run db:migrate:local
 ```
 
-Run typecheck and unit tests:
+Run typecheck, unit tests and in-memory SQLite integration tests (no bank access):
 
 ```bash
 npm run typecheck
@@ -62,6 +62,15 @@ npm run dev
 ```
 
 Open `http://localhost:8787` and click **Sync Mercury** to pull your Checking and Savings accounts and recent transactions.
+
+## Upgrading an existing installation
+
+1. Take a D1 backup or record a Time Travel recovery point. Confirm `OWNER_EMAIL` or `ALLOWED_EMAILS` is populated and the Access issuer matches `https://<ACCESS_TEAM_DOMAIN>`. Plan a maintenance window: old Workers do not participate in the new revision guard.
+2. Apply `migrations/0002_integrity.sql` via the migration command for the intended environment, then update the Worker. Do not run the old Worker against the migrated database. Duplicate primary account roles must be resolved before migration; if an envelope has duplicate schedules only the most recently edited is retained as current. Existing cross-pool automatic assignments are cleared. Check those envelopes after upgrade.
+3. Click **Sync Mercury** until the catch-up warning clears. Each pull processes one page of up to 25 events and up to 10 previously recorded pull resources requiring repair. After the last repair batch, one more clean pull is required to confirm balances. A missing referenced transaction stops the batch for review; do not manually advance the cursor. Compare balances and historical assignments with Mercury before relying on the result. Pre-upgrade manual clears were not distinguishable from never-assigned transactions; reapply intentional exceptions if needed.
+4. Test a signed delivery and a pull against a staging account before enabling production automation. The automated tests use synthetic Mercury responses, not a live contract. If a rollback is required, restore matching database and application versions together, accounting for any intervening budget edits.
+
+**Sync needed** means the dashboard is withholding Safe-to-Spend. Drips are blocked on sync errors, incomplete catch-up, an unconfirmed Checking movement, or a full sync older than 25 hours. Cron also requires a successful full sync in the same invocation. Webhooks do not renew the full-sync timestamp. A matching update can reconcile the difference; otherwise a stable full sync after five minutes can confirm an unmatched movement (for example, a bank hold). Always check Mercury itself when the two disagree.
 
 ## Deploying to Cloudflare
 

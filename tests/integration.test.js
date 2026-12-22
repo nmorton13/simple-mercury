@@ -1,0 +1,431 @@
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import * as budget from "../src/lib/db.ts";
+import { runFullSync, applyMercuryEvent } from "../src/lib/sync.ts";
+import { createMercuryClient } from "../src/lib/mercury.ts";
+import { commit, readRevision } from "../src/lib/revision.ts";
+import worker from "../src/index.ts";
+
+// Exercise the actual migration SQL and emulate D1's transactional batch contract.
+function database() {
+  const sql = new DatabaseSync(":memory:");
+  sql.exec("PRAGMA foreign_keys=ON");
+  for (const file of ["0001_initial", "0002_integrity"])
+    sql.exec(readFileSync(`migrations/${file}.sql`, "utf8"));
+  return {
+    prepare(query) {
+      const stmt = sql.prepare(query);
+      let bindings = [];
+      return {
+        bind(...args) {
+          bindings = args;
+          return this;
+        },
+        first() {
+          return stmt.get(...bindings) ?? null;
+        },
+        all() {
+          return { results: stmt.all(...bindings) };
+        },
+        run() {
+          return stmt.run(...bindings);
+        },
+      };
+    },
+    async batch(statements) {
+      sql.exec("BEGIN");
+      try {
+        const result = statements.map((s) => s.run());
+        sql.exec("COMMIT");
+        return result;
+      } catch (e) {
+        sql.exec("ROLLBACK");
+        throw e;
+      }
+    },
+  };
+}
+const today = new Date().toISOString().slice(0, 10);
+const purchase = {
+  id: "purchase",
+  accountId: "checking",
+  amount: -10,
+  status: "sent",
+  createdAt: today,
+  counterpartyName: "Shop",
+};
+const event = {
+  id: "debit",
+  resourceType: "transaction",
+  resourceId: "purchase",
+  operationType: "update",
+  occurredAt: today,
+};
+const account = {
+  id: "checking",
+  kind: "checking",
+  name: "Checking",
+  status: "active",
+  currentBalance: 100,
+  availableBalance: 100,
+};
+async function fixture() {
+  const db = database();
+  const client = {
+    getAccounts: async () => [account],
+    getTransactions: async () => [],
+    getEvents: async () => ({ events: [], nextCursor: null }),
+    getTransaction: async () => purchase,
+  };
+  const sync = () => runFullSync(db, client);
+  await sync();
+  const { id } = await budget.createEnvelope(db, { name: "Shopping", initial_amount_cents: 2000 });
+  const rule = { envelope_id: id, match_type: "counterparty_name", match_value: "Shop" };
+  const ruleId = (await budget.createMerchantRule(db, rule)).id;
+  const dashboard = () => budget.getDashboardData(db);
+  return { db, client, sync, id, rule, ruleId, dashboard };
+}
+afterEach(() => vi.unstubAllGlobals());
+
+describe("Mercury reconciliation", () => {
+  it("reconciles Checking with an assigned debit and ignores duplicate deliveries", async () => {
+    const { db, client, dashboard } = await fixture();
+    client.getAccounts = async () => [{ ...account, availableBalance: 90 }];
+    expect((await dashboard()).safe_to_spend.safe_to_spend_cents).toBe(8000);
+    expect((await applyMercuryEvent(db, client, event, "webhook")).applied).toBe(true);
+    const after = await dashboard();
+    expect(after.envelopes[0].balance_cents).toBe(1000);
+    expect(after.safe_to_spend.safe_to_spend_cents).toBe(8000);
+    expect((await applyMercuryEvent(db, client, event, "webhook")).deduplicated).toBe(true);
+  });
+  it("withholds spending guidance when the account endpoint itself lags a debit", async () => {
+    const { db, client, dashboard, sync } = await fixture();
+    await applyMercuryEvent(db, client, event, "webhook");
+    expect((await dashboard()).sync.fresh).toBe(false);
+    await expect(budget.runDueDripsInDb(db)).rejects.toThrow(/Sync Mercury/);
+    const response = await worker.fetch(new Request("http://localhost/api/dashboard"), {
+      DB: db,
+      DEV_AUTH_BYPASS: "true",
+    });
+    expect((await response.json()).safe_to_spend.safe_to_spend_cents).toBeNull();
+    expect((await sync()).complete).toBe(false);
+    client.getAccounts = async () => [{ ...account, availableBalance: 90 }];
+    client.getTransactions = async () => [purchase];
+    await sync();
+    const confirmed = await dashboard();
+    expect(confirmed.sync.fresh).toBe(true);
+    expect(confirmed.safe_to_spend.safe_to_spend_cents).toBe(8000);
+  });
+  it("ignores delayed account patches and reconciles current transactions even for account-first delivery", async () => {
+    const { db, client, dashboard } = await fixture();
+    client.getAccounts = async () => [{ ...account, availableBalance: 90 }];
+    client.getTransactions = async () => [purchase];
+    await applyMercuryEvent(
+      db,
+      client,
+      {
+        ...event,
+        resourceType: "checkingAccount",
+        resourceId: "checking",
+        mergePatch: { availableBalance: 777 },
+      },
+      "webhook",
+    );
+    expect((await dashboard()).safe_to_spend.safe_to_spend_cents).toBe(8000);
+  });
+  it("applies a cancellation outside the recent window before deduplication", async () => {
+    const { db, client, sync, dashboard } = await fixture();
+    client.getTransactions = async () => [purchase];
+    await sync();
+    client.getTransactions = async () => [];
+    client.getTransaction = async () => ({ ...purchase, status: "cancelled" });
+    client.getEvents = async () => ({ events: [event], nextCursor: "cursor" });
+    await sync();
+    expect((await dashboard()).envelopes[0].balance_cents).toBe(2000);
+    expect((await applyMercuryEvent(db, client, event, "webhook")).deduplicated).toBe(true);
+  });
+  it("does not checkpoint missing resources or fund from stale balances", async () => {
+    const { db, client, sync, dashboard } = await fixture();
+    client.getTransaction = async () => null;
+    client.getEvents = async () => ({ events: [event], nextCursor: "cursor" });
+    await expect(sync()).rejects.toThrow();
+    expect(db.prepare("SELECT id FROM mercury_events").first()).toBeNull();
+    expect(db.prepare("SELECT value FROM sync_state WHERE key='events_cursor'").first()).toBeNull();
+    expect((await dashboard()).sync.fresh).toBe(false);
+    await expect(budget.runDueDripsInDb(db)).rejects.toThrow(/Sync Mercury/);
+  });
+  it("does not label a partial catch-up fresh", async () => {
+    const { client, sync, dashboard } = await fixture();
+    client.getEvents = async () => ({ events: [event], nextCursor: "next", hasMore: true });
+    expect((await sync()).complete).toBe(false);
+    expect((await dashboard()).sync.fresh).toBe(false);
+  });
+  it("preserves balances when a tracked account disappears or changes during sync", async () => {
+    const { client, sync, dashboard } = await fixture();
+    client.getAccounts = async () => [];
+    await expect(sync()).rejects.toThrow();
+    client.getAccounts = vi
+      .fn()
+      .mockResolvedValueOnce([account])
+      .mockResolvedValueOnce([{ ...account, availableBalance: 1 }]);
+    await expect(sync()).rejects.toThrow();
+    expect((await dashboard()).checking.available_balance_cents).toBe(10000);
+    expect((await dashboard()).sync.fresh).toBe(false);
+  });
+  it("fails on missing or malformed collections", async () => {
+    const client = createMercuryClient("synthetic");
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 404 }))
+        .mockResolvedValueOnce(Response.json({})),
+    );
+    await expect(client.getAccounts()).rejects.toThrow();
+    await expect(client.getTransactions()).rejects.toThrow();
+  });
+});
+
+describe("budget lifecycle", () => {
+  it("rejects savings rules and preserves manual unassignment", async () => {
+    const { db, client, sync, dashboard, rule } = await fixture();
+    const goal = await budget.createEnvelope(db, {
+      name: "Savings",
+      account_role: "protected_savings",
+    });
+    await expect(
+      budget.createMerchantRule(db, { ...rule, envelope_id: goal.id }),
+    ).rejects.toThrow();
+    client.getTransactions = async () => [purchase];
+    await sync();
+    await budget.assignTransactionEnvelope(db, purchase.id, { envelope_id: null });
+    await sync();
+    expect((await dashboard()).activity[0]).toMatchObject({
+      envelope_id: null,
+      assignment_source: "manual",
+    });
+  });
+  it("returns the real upsert id and deactivates a referenced rule", async () => {
+    const { db, client, sync, rule, ruleId, dashboard, id } = await fixture();
+    expect((await budget.createMerchantRule(db, rule)).id).toBe(ruleId);
+    client.getTransactions = async () => [purchase];
+    await sync();
+    await budget.deleteMerchantRule(db, ruleId);
+    expect(await budget.listMerchantRules(db)).toHaveLength(0);
+    expect((await dashboard()).activity[0].envelope_id).toBe(id);
+  });
+  it("does not replay earlier dates on edit and archives funded schedules", async () => {
+    const { db, id, dashboard } = await fixture();
+    const schedule = {
+      envelope_id: id,
+      cadence: "monthly",
+      mode: "fixed_amount",
+      amount_cents: 100,
+      anchor_date: "2020-01-01",
+    };
+    const saved = await budget.upsertDripSchedule(db, schedule);
+    await budget.upsertDripSchedule(db, { ...schedule, cadence: "daily" });
+    expect((await budget.runDueDripsInDb(db)).entriesCreated).toBe(1);
+    expect((await budget.runDueDripsInDb(db)).entriesCreated).toBe(0);
+    await budget.deleteDripSchedule(db, saved.id);
+    expect((await dashboard()).envelopes[0]).toMatchObject({ balance_cents: 2100, schedule: null });
+  });
+  it("deduplicates a retried transfer and rejects stale financial writes", async () => {
+    const { db, id, dashboard } = await fixture();
+    const revision = await readRevision(db);
+    const transfer = {
+      from_id: "safe_to_spend",
+      to_id: id,
+      amount_cents: 100,
+      request_id: "retry",
+    };
+    const result = await budget.executeVirtualTransfer(db, transfer);
+    expect(await budget.executeVirtualTransfer(db, transfer)).toEqual(result);
+    await expect(commit(db, revision, [db.prepare("DELETE FROM ledger_entries")])).rejects.toThrow(
+      /budget_conflict/,
+    );
+    expect((await dashboard()).envelopes[0].balance_cents).toBe(2100);
+  });
+  it("restricts retroactive matching to eligible, never-assigned purchases", async () => {
+    const { db, id, client, sync, ruleId, dashboard } = await fixture();
+    await budget.deleteMerchantRule(db, ruleId);
+    client.getTransactions = async () => [
+      purchase,
+      { ...purchase, id: "pending", status: "pending", amount: 15 },
+      { ...purchase, id: "other" },
+    ];
+    await sync();
+    const result = await budget.assignTransactionEnvelope(db, purchase.id, {
+      envelope_id: id,
+      remember_rule: true,
+      apply_to_existing: true,
+    });
+    expect(result.retroactively_matched).toBe(1);
+    expect((await dashboard()).activity.find((t) => t.id === "pending").envelope_id).toBeNull();
+  });
+  it("rejects invalid calendar dates, amounts and cross-origin writes", async () => {
+    const { db } = await fixture();
+    const request = (body, origin = "http://localhost") =>
+      worker.fetch(
+        new Request("http://localhost/api/envelopes", {
+          method: "POST",
+          headers: { origin, "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "Test", ...body }),
+        }),
+        { DB: db, DEV_AUTH_BYPASS: "true" },
+      );
+    expect((await request({ target_date: "2025-02-29" })).status).toBe(400);
+    expect((await request({ target_cents: 1.2 })).status).toBe(400);
+    expect(await request({}, "https://other.example")).toHaveProperty("status", 403);
+    expect((await request({ target_date: "2028-02-29" })).status).toBe(201);
+  });
+});
+
+it("skips cron funding if the bank is unavailable even after a recent success", async () => {
+  const { db, id } = await fixture();
+  await budget.upsertDripSchedule(db, {
+    envelope_id: id,
+    cadence: "daily",
+    mode: "fixed_amount",
+    amount_cents: 100,
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("synthetic upstream failure", { status: 503 })),
+  );
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const tasks = [];
+  try {
+    await worker.scheduled(
+      {},
+      { DB: db, MERCURY_API_TOKEN: "synthetic" },
+      { waitUntil: (t) => tasks.push(t) },
+    );
+    await Promise.all(tasks);
+    expect(log).toHaveBeenCalledWith("cron_sync_failed");
+    expect(
+      db.prepare("SELECT id FROM ledger_entries WHERE schedule_id IS NOT NULL").first(),
+    ).toBeNull();
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("paginates identical transaction timestamps without gaps", async () => {
+  const { db, client, sync } = await fixture();
+  client.getTransactions = async () => [purchase, { ...purchase, id: "other" }];
+  await sync();
+  const [first] = await budget.listTransactions(db, { limit: 1 });
+  const [second] = await budget.listTransactions(db, {
+    limit: 1,
+    before: first.created_at,
+    beforeId: first.id,
+  });
+  expect([first.id, second.id]).toEqual(["purchase", "other"]);
+});
+
+describe("independent review regressions", () => {
+  it("uses a past start date as cadence only when creating a schedule", async () => {
+    const { db, id } = await fixture();
+    await budget.upsertDripSchedule(db, {
+      envelope_id: id,
+      mode: "fixed_amount",
+      amount_cents: 2500,
+      cadence: "daily",
+      anchor_date: "2020-01-01",
+    });
+    expect((await budget.listSchedules(db))[0].next_run_date).toBe(today);
+    expect(await budget.runDueDripsInDb(db)).toMatchObject({
+      entriesCreated: 1,
+      totalDrippedCents: 2500,
+    });
+  });
+  it("requires a clean pull after historical repairs without starting a false hold", async () => {
+    const { db, client, dashboard, sync } = await fixture();
+    for (let i = 0; i < 11; i++)
+      db.prepare("INSERT INTO pending_reconciliation VALUES (?)").bind(`old-${i}`).run();
+    client.getTransaction = async (id) => ({ ...purchase, id, amount: -1 });
+    client.getTransactions = async () => [{ ...purchase, id: "old-10", amount: -1 }];
+    for (let i = 0; i < 2; i++) {
+      expect((await sync()).complete).toBe(false);
+      expect((await dashboard()).sync.fresh).toBe(false);
+      expect(
+        db.prepare("SELECT value FROM sync_state WHERE key='checking_discrepancy'").first(),
+      ).toBeNull();
+    }
+    expect((await sync()).complete).toBe(true);
+    expect((await dashboard()).envelopes[0].balance_cents).toBe(900);
+  });
+  it("does not mask current event movement during a repair", async () => {
+    const { db, client, sync } = await fixture();
+    db.prepare("INSERT INTO pending_reconciliation VALUES (?)").bind(purchase.id).run();
+    client.getEvents = async () => ({ events: [event], nextCursor: null });
+    await sync();
+    expect(
+      db.prepare("SELECT value FROM sync_state WHERE key='checking_discrepancy'").first().value,
+    ).toBe("1000");
+    expect((await sync()).complete).toBe(false);
+  });
+  it("stops after two revision conflicts without committing stale error metadata", async () => {
+    const { db, sync, dashboard } = await fixture();
+    const batch = vi.spyOn(db, "batch").mockRejectedValue(new Error("budget_conflict"));
+    await expect(sync()).rejects.toThrow("budget_conflict");
+    expect(batch).toHaveBeenCalledTimes(2);
+    expect((await dashboard()).sync.fresh).toBe(true);
+  });
+  it("rejects malformed events before changing budget state", async () => {
+    const { db, client } = await fixture();
+    const revision = await readRevision(db);
+    await expect(applyMercuryEvent(db, client, { ...event, id: "" }, "webhook")).rejects.toThrow(
+      "Invalid event",
+    );
+    expect(await readRevision(db)).toBe(revision);
+  });
+  it("rolls back the default goal on invalid transfers and failed ledger writes", async () => {
+    const { db, dashboard } = await fixture();
+    const transfer = {
+      from_id: "safe_to_spend",
+      to_id: "protected_goals_default",
+      amount_cents: 100,
+      request_id: "atomic",
+    };
+    await expect(
+      budget.executeVirtualTransfer(db, { ...transfer, from_id: "missing" }),
+    ).rejects.toThrow(/not found/);
+    expect((await dashboard()).protected_goals).toHaveLength(0);
+    db.prepare(
+      "CREATE TRIGGER test_abort BEFORE INSERT ON ledger_entries BEGIN SELECT RAISE(ABORT, 'test failure'); END",
+    ).run();
+    await expect(budget.executeVirtualTransfer(db, transfer)).rejects.toThrow("test failure");
+    expect((await dashboard()).protected_goals).toHaveLength(0);
+    db.prepare("DROP TRIGGER test_abort").run();
+    const group = await budget.executeVirtualTransfer(db, transfer);
+    expect(await budget.executeVirtualTransfer(db, transfer)).toEqual(group);
+    expect((await dashboard()).protected_goals).toMatchObject([{ balance_cents: 100 }]);
+  });
+  it("keeps protected envelopes as goals during edits", async () => {
+    const { db, dashboard } = await fixture();
+    const goal = await budget.createEnvelope(db, {
+      name: "Original",
+      account_role: "protected_savings",
+    });
+    await budget.updateEnvelope(db, goal.id, { kind: "expense", name: "Updated" });
+    expect((await dashboard()).protected_goals[0]).toMatchObject({ kind: "goal", name: "Updated" });
+  });
+});
+
+it("rejects impossible and out-of-range dates in the schedule service", async () => {
+  const { db, id } = await fixture();
+  for (const anchor_date of ["0001-01-01", "2026-02-29", "2026-99-99"]) {
+    await expect(
+      budget.upsertDripSchedule(db, {
+        envelope_id: id,
+        mode: "fixed_amount",
+        cadence: "weekly",
+        anchor_date,
+        amount_cents: 100,
+      }),
+    ).rejects.toThrow(/anchor date/);
+  }
+});
