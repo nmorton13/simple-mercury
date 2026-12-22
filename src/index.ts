@@ -1,6 +1,6 @@
 import { boundedBody, InputError, readJsonBody } from "./lib/validation.ts";
 import { isConflict } from "./lib/revision.ts";
-import { authorizeRequest, verifyMercuryWebhookSignature } from "./lib/auth.ts";
+import { authorizeRequest, verifyMercuryWebhookSignatureDetailed } from "./lib/auth.ts";
 import {
   archiveEnvelope,
   assignTransactionEnvelope,
@@ -266,8 +266,38 @@ async function handleMercuryWebhook(request: Request, env: WorkerEnv): Promise<R
     request.headers.get("X-Mercury-Signature") ??
     request.headers.get("X-Signature");
 
-  const valid = await verifyMercuryWebhookSignature(rawBody, signature, env.MERCURY_WEBHOOK_SECRET);
-  if (!valid) {
+  // Mercury's "Verify endpoint" sends an empty unsigned POST reachability ping (0 bytes, no signature).
+  // Acknowledge with 200 without touching D1 or Mercury; any non-empty payload still requires valid HMAC.
+  if (rawBody.length === 0 && !signature) {
+    console.log(JSON.stringify({ event: "webhook_verify_ping" }));
+    return jsonResponse({ ok: true, verified: true });
+  }
+
+  const sigCheck = await verifyMercuryWebhookSignatureDetailed(
+    rawBody,
+    signature,
+    env.MERCURY_WEBHOOK_SECRET,
+  );
+  if (!sigCheck.valid) {
+    const headerNames: string[] = [];
+    request.headers.forEach((_v, k) => {
+      if (!k.startsWith("cf-") && k !== "cookie" && k !== "authorization") {
+        headerNames.push(k);
+      }
+    });
+    console.warn(
+      JSON.stringify({
+        event: "webhook_rejected",
+        reason: sigCheck.reason,
+        hasTimestamp: sigCheck.hasTimestamp,
+        timestampLen: sigCheck.timestampLen,
+        timestampSkewSec: sigCheck.timestampSkewSec,
+        sigLen: sigCheck.sigLen,
+        sigIsHex: sigCheck.sigIsHex,
+        bodyLen: rawBody.length,
+        headerNames,
+      }),
+    );
     return jsonResponse({ error: "Invalid webhook signature" }, 401);
   }
 

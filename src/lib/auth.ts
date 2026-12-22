@@ -187,44 +187,85 @@ function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
   return bytes;
 }
 
+export interface WebhookVerifyDetails {
+  valid: boolean;
+  reason: string;
+  hasTimestamp?: boolean;
+  timestampLen?: number;
+  timestampSkewSec?: number;
+  sigLen?: number;
+  sigIsHex?: boolean;
+}
+
 /**
  * Verifies Mercury webhook HMAC-SHA256 signatures using Web Crypto constant-time verify.
  * Supports both `t=<ts>,v1=<hex>` and raw `<hex>` / `sha256=<hex>` header formats.
  */
-export async function verifyMercuryWebhookSignature(
+export async function verifyMercuryWebhookSignatureDetailed(
   rawBody: string,
   signatureHeader: string | null,
   secret: string | undefined,
-): Promise<boolean> {
-  if (!secret || !signatureHeader) return false;
+): Promise<WebhookVerifyDetails> {
+  const cleanSecret = secret?.trim();
+  if (!cleanSecret) return { valid: false, reason: "missing_secret" };
+  if (!signatureHeader) return { valid: false, reason: "missing_header" };
 
   let timestamp: string | null = null;
-  let hexSig: string | null = null;
+  let sigValue: string | null = null;
 
   if (signatureHeader.includes("v1=")) {
     for (const part of signatureHeader.split(",")) {
-      const [k, v] = part.split("=", 2).map((s) => s.trim());
+      const eq = part.indexOf("=");
+      if (eq === -1) continue;
+      const k = part.slice(0, eq).trim();
+      const v = part.slice(eq + 1).trim();
       if (k === "t" && v) timestamp = v;
-      if (k === "v1" && v) hexSig = v;
+      if (k === "v1" && v) sigValue = v;
     }
   } else {
-    hexSig = signatureHeader.replace(/^sha256=/i, "").trim();
+    sigValue = signatureHeader.replace(/^sha256=/i, "").trim();
   }
+
+  const tsLen = timestamp ? timestamp.length : 0;
+  const tsNum = timestamp && /^\d+$/.test(timestamp) ? Number(timestamp) : NaN;
+  const tsSec = tsLen === 13 ? Math.floor(tsNum / 1000) : tsNum;
+  const skewSec = Number.isFinite(tsSec) ? Math.round(Date.now() / 1000 - tsSec) : undefined;
 
   if (
     signatureHeader.includes("v1=") &&
-    (!timestamp ||
-      !/^\d{10}$/.test(timestamp) ||
-      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300)
-  )
-    return false;
-  if (!hexSig || hexSig.length !== 64) return false;
-  const sigBytes = hexToBytes(hexSig);
-  if (!sigBytes) return false;
+    (!timestamp || !/^\d{10}$/.test(timestamp) || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300)
+  ) {
+    return {
+      valid: false,
+      reason: "timestamp_invalid",
+      hasTimestamp: Boolean(timestamp),
+      timestampLen: tsLen,
+      timestampSkewSec: skewSec,
+      sigLen: sigValue?.length ?? 0,
+      sigIsHex: sigValue ? /^[0-9a-f]+$/i.test(sigValue) : false,
+    };
+  }
+
+  const sigIsHex = sigValue ? /^[0-9a-f]+$/i.test(sigValue) : false;
+  if (!sigValue || sigValue.length !== 64 || !sigIsHex) {
+    return {
+      valid: false,
+      reason: "sig_format_invalid",
+      hasTimestamp: Boolean(timestamp),
+      timestampLen: tsLen,
+      timestampSkewSec: skewSec,
+      sigLen: sigValue?.length ?? 0,
+      sigIsHex,
+    };
+  }
+  const sigBytes = hexToBytes(sigValue);
+  if (!sigBytes) {
+    return { valid: false, reason: "hex_decode_failed", sigLen: sigValue.length, sigIsHex };
+  }
 
   const key = await crypto.subtle.importKey(
     "raw",
-    new TextEncoder().encode(secret),
+    new TextEncoder().encode(cleanSecret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["verify"],
@@ -232,5 +273,23 @@ export async function verifyMercuryWebhookSignature(
 
   const signedPayload = timestamp ? `${timestamp}.${rawBody}` : rawBody;
   const payloadBytes = new TextEncoder().encode(signedPayload);
-  return crypto.subtle.verify("HMAC", key, sigBytes, payloadBytes);
+  const valid = await crypto.subtle.verify("HMAC", key, sigBytes, payloadBytes);
+  return {
+    valid,
+    reason: valid ? "ok" : "hmac_mismatch",
+    hasTimestamp: Boolean(timestamp),
+    timestampLen: tsLen,
+    timestampSkewSec: skewSec,
+    sigLen: sigValue.length,
+    sigIsHex,
+  };
+}
+
+export async function verifyMercuryWebhookSignature(
+  rawBody: string,
+  signatureHeader: string | null,
+  secret: string | undefined,
+): Promise<boolean> {
+  const res = await verifyMercuryWebhookSignatureDetailed(rawBody, signatureHeader, secret);
+  return res.valid;
 }
